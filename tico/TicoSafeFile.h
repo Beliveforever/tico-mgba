@@ -11,9 +11,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <string>
-#include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace TicoSafeFile
@@ -21,14 +25,52 @@ namespace TicoSafeFile
 
 inline bool Exists(const std::string &path)
 {
-    struct stat st;
-    return stat(path.c_str(), &st) == 0;
+    std::error_code error;
+    return std::filesystem::exists(std::filesystem::u8path(path), error);
+}
+
+inline FILE *Open(const std::string &path, const char *mode)
+{
+#ifdef _WIN32
+    return _wfopen(std::filesystem::u8path(path).c_str(),
+                   std::filesystem::u8path(mode).c_str());
+#else
+    return fopen(path.c_str(), mode);
+#endif
+}
+
+inline bool Sync(FILE *file)
+{
+#ifdef _WIN32
+    return _commit(_fileno(file)) == 0;
+#else
+    return fsync(fileno(file)) == 0;
+#endif
+}
+
+inline void MakeDirs(const std::string &path)
+{
+    std::error_code error;
+    std::filesystem::create_directories(std::filesystem::u8path(path), error);
+}
+
+inline void Remove(const std::string &path)
+{
+    std::error_code error;
+    std::filesystem::remove(std::filesystem::u8path(path), error);
+}
+
+inline bool Rename(const std::string &from, const std::string &to)
+{
+    std::error_code error;
+    std::filesystem::rename(std::filesystem::u8path(from), std::filesystem::u8path(to), error);
+    return !error;
 }
 
 /// dir/backups/<name>.<n>
 inline std::string BackupPath(const std::string &path, int n)
 {
-    const size_t slash = path.find_last_of('/');
+    const size_t slash = path.find_last_of("/\\");
     const std::string dir = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
     const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
     return dir + "backups/" + name + "." + std::to_string(n);
@@ -37,12 +79,12 @@ inline std::string BackupPath(const std::string &path, int n)
 inline void MakeBackupDir(const std::string &path)
 {
     const std::string backup = BackupPath(path, 1);
-    mkdir(backup.substr(0, backup.find_last_of('/')).c_str(), 0777);
+    MakeDirs(backup.substr(0, backup.find_last_of('/')));
 }
 
 inline bool ReadAll(const std::string &path, std::vector<unsigned char> &out)
 {
-    FILE *fp = fopen(path.c_str(), "rb");
+    FILE *fp = Open(path, "rb");
     if (!fp)
         return false;
     fseek(fp, 0, SEEK_END);
@@ -67,14 +109,14 @@ inline void Rotate(const std::string &path, int keep)
 {
     if (keep <= 0)
     {
-        remove(path.c_str());
+        Remove(path);
         return;
     }
     MakeBackupDir(path);
-    remove(BackupPath(path, keep).c_str());
+    Remove(BackupPath(path, keep));
     for (int n = keep - 1; n >= 1; --n)
-        rename(BackupPath(path, n).c_str(), BackupPath(path, n + 1).c_str());
-    rename(path.c_str(), BackupPath(path, 1).c_str());
+        Rename(BackupPath(path, n), BackupPath(path, n + 1));
+    Rename(path, BackupPath(path, 1));
 }
 
 /// Writes @p data to @p path safely, keeping @p keep earlier versions.
@@ -83,26 +125,26 @@ inline bool Write(const std::string &path, const void *data, size_t size, int ke
     if (Exists(path) && SameContents(path, data, size))
         return true;
     const std::string tmp = path + ".tmp";
-    FILE *fp = fopen(tmp.c_str(), "wb");
+    FILE *fp = Open(tmp, "wb");
     if (!fp)
         return false;
     bool ok = fwrite(data, 1, size, fp) == size;
     ok = fflush(fp) == 0 && ok;
-    fsync(fileno(fp)); // best effort: not every filesystem driver has it
+    Sync(fp); // best effort: not every filesystem driver has it
     ok = fclose(fp) == 0 && ok;
     if (!ok)
     {
-        remove(tmp.c_str()); // the old file is untouched
+        Remove(tmp); // the old file is untouched
         return false;
     }
     const bool had = Exists(path);
     if (had)
         Rotate(path, keep);
-    if (rename(tmp.c_str(), path.c_str()) == 0)
+    if (Rename(tmp, path))
         return true;
     if (had && keep > 0 && !Exists(path))
-        rename(BackupPath(path, 1).c_str(), path.c_str());
-    remove(tmp.c_str());
+        Rename(BackupPath(path, 1), path);
+    Remove(tmp);
     return false;
 }
 
@@ -116,10 +158,10 @@ inline void BackupCopy(const std::string &path, int keep)
     if (SameContents(BackupPath(path, 1), data.data(), data.size()))
         return;
     MakeBackupDir(path);
-    remove(BackupPath(path, keep).c_str());
+    Remove(BackupPath(path, keep));
     for (int n = keep - 1; n >= 1; --n)
-        rename(BackupPath(path, n).c_str(), BackupPath(path, n + 1).c_str());
-    if (FILE *fp = fopen(BackupPath(path, 1).c_str(), "wb"))
+        Rename(BackupPath(path, n), BackupPath(path, n + 1));
+    if (FILE *fp = Open(BackupPath(path, 1), "wb"))
     {
         fwrite(data.data(), 1, data.size(), fp);
         fclose(fp);

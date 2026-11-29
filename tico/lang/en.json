@@ -1,4 +1,17 @@
 {
+    "settings_mgba_tab_game": "Game",
+    "settings_mgba_section_game": "Game startup and saves",
+    "settings_mgba_auto_save_exit": "Autosave on exit",
+    "settings_mgba_resume_on_launch": "Resume on launch",
+    "settings_mgba_resume_help": "Start fresh or load the latest automatic save.",
+    "settings_mgba_start_fresh": "Start fresh",
+    "settings_mgba_load_auto_save": "Load latest autosave",
+    "settings_mgba_remember_cheats": "Cheat switch states",
+    "settings_mgba_remember_cheats_help": "Keep the enabled cheats for the next time you launch this game.",
+    "settings_mgba_remember": "Save",
+    "settings_mgba_forget": "Do not save",
+    "settings_mgba_undo_load": "Undo state load",
+    "settings_mgba_undo_load_help": "Double-tap ZL within 3 seconds to restore the state before loading.",
     "emulator_save_state": "Save State",
     "emulator_load_state": "Load State",
     "emulator_settings": "Settings",
@@ -151,5 +164,9 @@
     "settings_mgba_turbo_b_hotkey": "Turbo B",
     "settings_mgba_use_bios_file": "Use BIOS File",
     "settings_mgba_vibration": "Vibration",
-    "settings_mgba_vibration_strength": "Vibration strength"
+    "settings_mgba_vibration_strength": "Vibration strength",
+    "settings_mgba_rewind_interval_ms": "Capture interval (ms)",
+    "settings_mgba_rewind_max_frames": "Maximum rewind frames",
+    "settings_mgba_rewind_speed": "Rewind speed",
+    "settings_mgba_value_visual": "Visual"
 }

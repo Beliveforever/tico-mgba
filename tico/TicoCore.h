@@ -122,7 +122,16 @@ public:
     static std::vector<Cheat> ReadCheats(const std::string& path);
     void OpenCheats(const std::string& path);
     void SaveCheats(std::vector<Cheat> entries);
-    std::vector<std::pair<uint32_t,std::vector<uint8_t>>> SearchableMemory() const;
+    struct WorkRam {
+        std::uint32_t address, bank;
+        std::vector<std::uint8_t> bytes;
+    };
+    std::vector<WorkRam> SearchableMemory() const;
+    bool WriteSearchMemory(std::uint32_t address, std::uint32_t bank, unsigned width, std::uint32_t value);
+    bool SetSearchFreeze(std::uint32_t address, std::uint32_t bank, unsigned width,
+                         std::uint32_t value, bool enabled);
+    void ClearSearchFreezes() { m_searchFreezes.clear(); }
+    std::uint64_t MemoryGame() const { return m_gameLoaded ? m_memoryGame : 0; }
     /// True once if the previous session ended without cleanup while cheats
     /// were on (a freeze or a kill), so the frontend can say why they are off.
     bool ConsumeCheatsRecovered()
@@ -137,8 +146,22 @@ public:
     /// (`path` + ".ra"). Loading is refused while hardcore is active.
     bool SavePersistent();
     bool SaveState(const std::string &path);
-    bool LoadState(const std::string &path);
-    void RecordRewind();
+    bool LoadState(const std::string &path, bool rememberBeforeLoad = false);
+    bool CanUndoLoadState() const { return !m_beforeLoad.state.empty(); }
+    bool UndoLoadState();
+    void DiscardLoadUndo() { m_beforeLoad={}; }
+    struct RewindImage {
+        std::vector<std::uint8_t> data;
+        unsigned width = 0, height = 0;
+        std::size_t pitch = 0;
+        retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;
+        void pixel(unsigned x, unsigned y, std::uint8_t* rgba) const;
+    };
+    void RecordRewind(const RewindImage& image, int intervalMs, int maximum);
+    std::size_t RewindCount() const { return m_rewind.size(); }
+    const RewindImage& RewindPreview(std::size_t index) const { return m_rewind.at(index).image; }
+    double RewindSeconds(std::size_t index) const;
+    bool RestoreRewind(std::size_t index, bool protectCurrent = true);
     bool RewindStep();
     void ClearRewind();
 
@@ -178,13 +201,24 @@ public:
     }
 
 private:
-    struct RewindPoint {
+    struct RuntimeSnapshot {
         std::vector<uint8_t> state, progress;
-        std::size_t size() const { return state.size()+progress.size(); }
     };
+    struct RewindPoint : RuntimeSnapshot {
+        RewindImage image;
+        std::uint64_t frame = 0;
+        std::size_t size() const { return state.size()+progress.size()+image.data.size(); }
+    };
+    RuntimeSnapshot m_beforeLoad;
+    RuntimeSnapshot CaptureRuntimeSnapshot() const;
+    bool RestoreRuntimeSnapshot(const RuntimeSnapshot& snapshot);
     std::deque<RewindPoint> m_rewind;
     std::size_t m_rewindBytes = 0;
-    bool m_renderingRewind = false;
+    std::uint64_t m_rewindFrame = 0;
+    std::uint64_t m_memoryGame = 0;
+    struct SearchFreeze { unsigned width; std::uint32_t value; };
+    std::map<std::pair<std::uint32_t, std::uint32_t>, SearchFreeze> m_searchFreezes;
+    void ApplySearchFreezes();
     void InitializeCore();
     void SetupCallbacks();
 
@@ -192,6 +226,8 @@ private:
     bool SaveSaveData();
     std::string CheatFilePath(const char *extension) const;
     void LoadCheats();
+    void RestoreCheatSwitches();
+    void SaveCheatSwitches();
     void ApplyCheats();
     void ArmCheatGuard();
     void DisarmCheatGuard();

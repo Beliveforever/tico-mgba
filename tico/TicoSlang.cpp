@@ -4,6 +4,7 @@
 #include "TicoSlang.h"
 #include "../gbastation/session_host.hpp"
 #include "TicoLogger.h"
+#include "TicoSafeFile.h"
 
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
@@ -518,9 +519,7 @@ void WriteCache(const std::string &path, const CompiledPass &in)
 {
     // Create the directory chain; failures just mean no caching.
     const std::string dir = woplay_host::active() ? woplay_host::directory("cache") + "/shaders/" : kCacheDir;
-    for (size_t at = dir.find('/', dir.find(":/") != std::string::npos ? dir.find(":/") + 2 : 1);
-         at != std::string::npos; at = dir.find('/', at + 1))
-        mkdir(dir.substr(0, at).c_str(), 0777);
+    TicoSafeFile::MakeDirs(dir);
     const std::string tmp = path + ".tmp";
     {
         std::ofstream f(tmp, std::ios::binary);

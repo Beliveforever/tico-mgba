@@ -14,7 +14,7 @@
 class Logger {
 public:
   /// @brief Log severity levels
-  enum class Level { DEBUG, INFO, WARNING, ERROR };
+  enum class Level { Debug, Info, Warning, Error };
 
   /// @brief Flags to control log output behavior
   enum Flags : uint32_t {
@@ -116,7 +116,7 @@ public:
   }
 
 private:
-  Logger() : m_minLevel(Level::DEBUG) {
+  Logger() : m_minLevel(Level::Debug) {
 #ifdef __SWITCH__
     m_file = nullptr;
 #endif
@@ -147,13 +147,13 @@ private:
 
   const char *LevelToString(Level level) const {
     switch (level) {
-    case Level::DEBUG:
+    case Level::Debug:
       return "DEBUG";
-    case Level::INFO:
+    case Level::Info:
       return "INFO";
-    case Level::WARNING:
+    case Level::Warning:
       return "WARN";
-    case Level::ERROR:
+    case Level::Error:
       return "ERROR";
     default:
       return "UNKNOWN";
@@ -200,8 +200,8 @@ private:
 #define LOG_DEBUG(cat, ...)                                                    \
   do {                                                                         \
     if (Logger::Instance().IsCategoryEnabled(cat) &&                           \
-        Logger::Instance().ShouldLog(Logger::Level::DEBUG)) {                  \
-      Logger::Instance().Log(Logger::Level::DEBUG, cat, Logger::None,          \
+        Logger::Instance().ShouldLog(Logger::Level::Debug)) {                  \
+      Logger::Instance().Log(Logger::Level::Debug, cat, Logger::None,          \
                              __VA_ARGS__);                                     \
     }                                                                          \
   } while (0)
@@ -209,8 +209,8 @@ private:
 #define LOG_INFO(cat, ...)                                                     \
   do {                                                                         \
     if (Logger::Instance().IsCategoryEnabled(cat) &&                           \
-        Logger::Instance().ShouldLog(Logger::Level::INFO)) {                   \
-      Logger::Instance().Log(Logger::Level::INFO, cat, Logger::None,           \
+        Logger::Instance().ShouldLog(Logger::Level::Info)) {                   \
+      Logger::Instance().Log(Logger::Level::Info, cat, Logger::None,           \
                              __VA_ARGS__);                                     \
     }                                                                          \
   } while (0)
@@ -218,8 +218,8 @@ private:
 #define LOG_WARN(cat, ...)                                                     \
   do {                                                                         \
     if (Logger::Instance().IsCategoryEnabled(cat) &&                           \
-        Logger::Instance().ShouldLog(Logger::Level::WARNING)) {                \
-      Logger::Instance().Log(Logger::Level::WARNING, cat, Logger::None,        \
+        Logger::Instance().ShouldLog(Logger::Level::Warning)) {                \
+      Logger::Instance().Log(Logger::Level::Warning, cat, Logger::None,        \
                              __VA_ARGS__);                                     \
     }                                                                          \
   } while (0)
@@ -227,8 +227,8 @@ private:
 #define LOG_ERROR(cat, ...)                                                    \
   do {                                                                         \
     if (Logger::Instance().IsCategoryEnabled(cat) &&                           \
-        Logger::Instance().ShouldLog(Logger::Level::ERROR)) {                  \
-      Logger::Instance().Log(Logger::Level::ERROR, cat, Logger::None,          \
+        Logger::Instance().ShouldLog(Logger::Level::Error)) {                  \
+      Logger::Instance().Log(Logger::Level::Error, cat, Logger::None,          \
                              __VA_ARGS__);                                     \
     }                                                                          \
   } while (0)
@@ -237,32 +237,32 @@ private:
 #define LOG_DEBUG_FLAGS(flags, cat, ...)                                       \
   do {                                                                         \
     if (Logger::Instance().IsCategoryEnabled(cat) &&                           \
-        Logger::Instance().ShouldLog(Logger::Level::DEBUG)) {                  \
-      Logger::Instance().Log(Logger::Level::DEBUG, cat, flags, __VA_ARGS__);   \
+        Logger::Instance().ShouldLog(Logger::Level::Debug)) {                  \
+      Logger::Instance().Log(Logger::Level::Debug, cat, flags, __VA_ARGS__);   \
     }                                                                          \
   } while (0)
 
 #define LOG_INFO_FLAGS(flags, cat, ...)                                        \
   do {                                                                         \
     if (Logger::Instance().IsCategoryEnabled(cat) &&                           \
-        Logger::Instance().ShouldLog(Logger::Level::INFO)) {                   \
-      Logger::Instance().Log(Logger::Level::INFO, cat, flags, __VA_ARGS__);    \
+        Logger::Instance().ShouldLog(Logger::Level::Info)) {                   \
+      Logger::Instance().Log(Logger::Level::Info, cat, flags, __VA_ARGS__);    \
     }                                                                          \
   } while (0)
 
 #define LOG_WARN_FLAGS(flags, cat, ...)                                        \
   do {                                                                         \
     if (Logger::Instance().IsCategoryEnabled(cat) &&                           \
-        Logger::Instance().ShouldLog(Logger::Level::WARNING)) {                \
-      Logger::Instance().Log(Logger::Level::WARNING, cat, flags, __VA_ARGS__); \
+        Logger::Instance().ShouldLog(Logger::Level::Warning)) {                \
+      Logger::Instance().Log(Logger::Level::Warning, cat, flags, __VA_ARGS__); \
     }                                                                          \
   } while (0)
 
 #define LOG_ERROR_FLAGS(flags, cat, ...)                                       \
   do {                                                                         \
     if (Logger::Instance().IsCategoryEnabled(cat) &&                           \
-        Logger::Instance().ShouldLog(Logger::Level::ERROR)) {                  \
-      Logger::Instance().Log(Logger::Level::ERROR, cat, flags, __VA_ARGS__);   \
+        Logger::Instance().ShouldLog(Logger::Level::Error)) {                  \
+      Logger::Instance().Log(Logger::Level::Error, cat, flags, __VA_ARGS__);   \
     }                                                                          \
   } while (0)
 #endif

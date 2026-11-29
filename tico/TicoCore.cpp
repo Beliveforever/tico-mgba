@@ -238,10 +238,13 @@ extern "C"
     bool retro_unserialize(const void *data, size_t size);
     void *retro_get_memory_data(unsigned id);
     size_t retro_get_memory_size(unsigned id);
+    bool tico_work_ram(unsigned region,const uint8_t** data,size_t* size,uint32_t* address,uint32_t* bank);
+    bool tico_write_work_ram(uint32_t address,uint32_t bank,unsigned width,uint32_t value);
 }
 
 // Static instance for callbacks
 static TicoCore *s_instance = nullptr;
+static std::uint64_t memoryGameSequence = 0;
 static const char *RAUserAgent();
 
 // HW render callback storage
@@ -570,10 +573,7 @@ std::string StatesPath() { if (woplay_host::active()) return woplay_host::direct
 
 void MakeDirs(const std::string &path)
 {
-    // A custom root may not exist yet, so create every missing level.
-    for (size_t at = path.find('/', path.find(":/") != std::string::npos ? path.find(":/") + 2 : 1);
-         at != std::string::npos; at = path.find('/', at + 1))
-        mkdir(path.substr(0, at).c_str(), 0777);
+    TicoSafeFile::MakeDirs(path);
 }
 } // namespace TicoConfig
 
@@ -749,10 +749,7 @@ bool TicoCore::Init()
 
 
     // Ensure the system directory exists (BS-X and Sufami Turbo BIOS)
-    struct stat st = {0};
-    if (stat(m_systemDir.c_str(), &st) == -1) {
-        mkdir(m_systemDir.c_str(), 0777);
-    }
+    TicoConfig::MakeDirs(m_systemDir);
     tico_debug_log("System dir: %s", m_systemDir.c_str());
 
     // Load configuration to ensure variables are ready for init
@@ -917,7 +914,7 @@ static bool IsRomName(const std::string &name)
 
 bool TicoCore::ReadRomFile(const std::string &path, std::vector<uint8_t> &out)
 {
-    FILE *fp = fopen(path.c_str(), "rb");
+    FILE *fp = TicoSafeFile::Open(path, "rb");
     if (!fp)
     {
         tico_debug_log("ERROR: Failed to open file: %s", path.c_str());
@@ -952,7 +949,12 @@ bool TicoCore::ReadRomFromArchive(const std::string &path, std::vector<uint8_t> 
     archive_read_support_format_rar(ar);
     archive_read_support_format_rar5(ar);
     archive_read_support_filter_all(ar);
-    if (archive_read_open_filename(ar, path.c_str(), 64 * 1024) != ARCHIVE_OK)
+#ifdef _WIN32
+    const auto result = archive_read_open_filename_w(ar, std::filesystem::u8path(path).c_str(), 64 * 1024);
+#else
+    const auto result = archive_read_open_filename(ar, path.c_str(), 64 * 1024);
+#endif
+    if (result != ARCHIVE_OK)
     {
         tico_debug_log("ERROR: Not a readable archive: %s (%s)", path.c_str(),
                        archive_error_string(ar));
@@ -1073,6 +1075,7 @@ bool TicoCore::LoadGame(const std::string &path)
     retro_set_controller_port_device(3, RETRO_DEVICE_JOYPAD);
 
     m_gameLoaded = true;
+    m_memoryGame = ++memoryGameSequence;
     m_paused = false;
     tico_debug_log("LoadGame: Complete!");
 
@@ -1080,16 +1083,16 @@ bool TicoCore::LoadGame(const std::string &path)
     LoadSaveData();
     LoadRtcData();
 
-    // Cheats start off; a marker left from last time means that session died
-    // with cheats on (see ArmCheatGuard)
     LoadCheats();
-    struct stat guard;
-    if (stat(CheatFilePath(".crashguard").c_str(), &guard) == 0)
+    std::error_code guardError;
+    if (std::filesystem::is_regular_file(std::filesystem::u8path(CheatFilePath(".crashguard")),guardError))
     {
         m_cheatsRecovered = true;
         tico_debug_log("CHEATS: the previous session ended uncleanly with cheats on");
     }
     DisarmCheatGuard();
+    if(m_cheatsRecovered)SaveCheatSwitches();
+    else RestoreCheatSwitches();
 
     return true;
 }
@@ -1097,6 +1100,8 @@ bool TicoCore::LoadGame(const std::string &path)
 void TicoCore::UnloadGame()
 {
     ClearRewind();
+    DiscardLoadUndo();
+    ClearSearchFreezes();
 #ifdef __SWITCH__
     StopSixAxis();
 #endif
@@ -1104,6 +1109,7 @@ void TicoCore::UnloadGame()
         return;
 
     SavePersistent();
+    SaveCheatSwitches();
     DisarmCheatGuard(); // a clean exit, whatever cheats were on
 
     // retro_unload_game must run before DestroyHWRenderContext
@@ -1125,7 +1131,10 @@ void TicoCore::RunFrame()
     if (!m_gameLoaded || m_paused)
         return;
 
+    ApplySearchFreezes();
     retro_run();
+    ApplySearchFreezes();
+    ++m_rewindFrame;
     if (woplay_host::active()) woplay_host::frame();
     else tico::PlaytimeFrame(); // this frame's time to the player's playtime
 
@@ -1149,9 +1158,12 @@ void TicoCore::RunFrame()
 void TicoCore::Reset()
 {
     ClearRewind();
+    DiscardLoadUndo();
+    ClearSearchFreezes();
     if (m_gameLoaded)
     {
         retro_reset();
+        m_memoryGame = ++memoryGameSequence;
         // achievement progress restarts with the game
         if (m_rcClient)
             rc_client_reset(m_rcClient);
@@ -1207,9 +1219,10 @@ std::vector<std::string> splitCheatCodes(const std::string& content)
 
 std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
 {
-    std::ifstream file(path,std::ios::binary);
+    const auto source=std::filesystem::u8path(path);
+    std::ifstream file(source,std::ios::binary);
     if(!file)return {};
-    const auto length=std::filesystem::file_size(path);
+    const auto length=std::filesystem::file_size(source);
     if(length>2*1024*1024)throw std::runtime_error("Cheat file exceeds 2 MiB");
     std::vector<Cheat> entries;
     std::map<std::string,std::string> records;
@@ -1268,6 +1281,51 @@ void TicoCore::LoadCheats()
     catch(const std::exception& error){tico_debug_log("CHEATS: %s",error.what());}
 }
 
+void TicoCore::RestoreCheatSwitches()
+{
+    if(IsHardcoreActive()||woplay_host::option("remember_cheat_switches","disabled")!="enabled")return;
+    try {
+        std::ifstream stream(std::filesystem::u8path(woplay_host::cheatSwitchFile()),std::ios::binary);
+        if(!stream)return;
+        const auto saved=nlohmann::json::parse(stream);
+        if(saved.value("file",std::string{})!=CheatFilePath(".cheats"))return;
+        for(const auto& entry:saved.at("enabled")){
+            const auto index=entry.at("index").get<std::size_t>();
+            if(index>=m_cheats.size())continue;
+            auto& cheat=m_cheats[index];
+            if(entry.at("name")==cheat.name&&entry.at("codes")==cheat.codes)cheat.enabled=true;
+        }
+        ApplyCheats();
+    } catch(const std::exception& error) {
+        tico_debug_log("CHEATS: could not restore switch states: %s",error.what());
+    }
+}
+
+void TicoCore::SaveCheatSwitches()
+{
+    const auto path=woplay_host::cheatSwitchFile();
+    if(path.empty()||IsHardcoreActive())return;
+    if(woplay_host::option("remember_cheat_switches","disabled")!="enabled"){
+        std::error_code ignored;
+        std::filesystem::remove(std::filesystem::u8path(path),ignored);
+        return;
+    }
+    std::error_code directoryError;
+    std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(),directoryError);
+    if(directoryError){
+        tico_debug_log("CHEATS: could not create switch state directory: %s",directoryError.message().c_str());
+        return;
+    }
+    auto enabled=nlohmann::json::array();
+    for(std::size_t i=0;i<m_cheats.size();++i){
+        const auto& cheat=m_cheats[i];
+        if(cheat.enabled)enabled.push_back({{"index",i},{"name",cheat.name},{"codes",cheat.codes}});
+    }
+    const auto record=nlohmann::json{{"file",CheatFilePath(".cheats")},{"enabled",std::move(enabled)}}.dump();
+    if(!TicoSafeFile::Write(path,record.data(),record.size(),0))
+        tico_debug_log("CHEATS: could not save switch states");
+}
+
 void TicoCore::OpenCheats(const std::string& path)
 {
     if(IsHardcoreActive())return;
@@ -1275,6 +1333,7 @@ void TicoCore::OpenCheats(const std::string& path)
     const auto chosen=woplay_host::chooseCheatFile(path);
     m_cheats=ReadCheats(chosen);
     ApplyCheats();
+    RestoreCheatSwitches();
 }
 
 void TicoCore::SaveCheats(std::vector<Cheat> entries)
@@ -1282,7 +1341,7 @@ void TicoCore::SaveCheats(std::vector<Cheat> entries)
     if(IsHardcoreActive())return;
     std::ostringstream out;
     const auto file=CheatFilePath(".cheats");
-    if(std::filesystem::path(file).extension()==".cheats"){
+    if(std::filesystem::u8path(file).extension()==".cheats"){
         for(const auto& entry:entries){
             out<<"# "<<entry.name<<'\n';
             if(entry.pinned)out<<"!WoPlayPinned\n";
@@ -1312,26 +1371,46 @@ void TicoCore::SaveCheats(std::vector<Cheat> entries)
     if(!TicoSafeFile::Write(file,data.data(),data.size(),1))throw std::runtime_error("Cannot save cheat file");
     m_cheats=std::move(entries);
     ApplyCheats();
+    SaveCheatSwitches();
 }
 
-std::vector<std::pair<uint32_t,std::vector<uint8_t>>> TicoCore::SearchableMemory() const
+std::vector<TicoCore::WorkRam> TicoCore::SearchableMemory() const
 {
-    std::vector<std::pair<uint32_t,std::vector<uint8_t>>> regions;
+    std::vector<WorkRam> regions;
     if(!m_gameLoaded||IsHardcoreActive())return regions;
-    for(const auto& map:m_memoryMaps){
-        std::size_t limit=0;
-        switch(map.start){
-        case 0x02000000: limit=0x40000;break;
-        case 0x03000000: limit=0x8000;break;
-        case 0xC000: limit=0x2000;break;
-        case 0xD000: limit=0x1000;break;
-        default:continue;
-        }
-        const auto count=std::min(limit,std::size_t(map.length));
-        if(map.ptr&&count)regions.emplace_back(static_cast<uint32_t>(map.start),
-                     std::vector<uint8_t>(map.ptr,map.ptr+count));
+    // The menu runs on the emulation thread between frames. Copy RAM without retaining pointers.
+    for(unsigned i=0;i<2;++i){
+        const std::uint8_t* data=nullptr;
+        std::size_t size=0;
+        std::uint32_t address=0,bank=0;
+        if(tico_work_ram(i,&data,&size,&address,&bank))
+            regions.push_back({address,bank,{data,data+size}});
     }
     return regions;
+}
+
+bool TicoCore::WriteSearchMemory(std::uint32_t address,std::uint32_t bank,unsigned width,std::uint32_t value)
+{
+    if(!m_gameLoaded||IsHardcoreActive()||!tico_write_work_ram(address,bank,width,value))return false;
+    if(const auto it=m_searchFreezes.find({address,bank});it!=m_searchFreezes.end())
+        it->second={width,value};
+    return true;
+}
+
+bool TicoCore::SetSearchFreeze(std::uint32_t address,std::uint32_t bank,unsigned width,
+                               std::uint32_t value,bool enabled)
+{
+    if(!enabled){m_searchFreezes.erase({address,bank});return true;}
+    if(!m_gameLoaded||IsHardcoreActive()||!tico_write_work_ram(address,bank,width,value))return false;
+    m_searchFreezes[{address,bank}]={width,value};
+    return true;
+}
+
+void TicoCore::ApplySearchFreezes()
+{
+    if(m_searchFreezes.empty()||IsHardcoreActive())return;
+    for(const auto& [key,freeze]:m_searchFreezes)
+        tico_write_work_ram(key.first,key.second,freeze.width,freeze.value);
 }
 
 void TicoCore::ApplyCheats()
@@ -1372,13 +1451,17 @@ void TicoCore::ToggleCheat(size_t index)
         return;
     m_cheats[index].enabled = !m_cheats[index].enabled;
     ApplyCheats();
+    SaveCheatSwitches();
 }
 
 // A marker listing the cheats on, removed on a clean exit: found at the next
 // launch, it means the session froze or was killed with them on.
 void TicoCore::ArmCheatGuard()
 {
-    std::ofstream out(CheatFilePath(".crashguard"), std::ios::trunc);
+    const auto marker=std::filesystem::u8path(CheatFilePath(".crashguard"));
+    std::error_code ignored;
+    std::filesystem::create_directories(marker.parent_path(),ignored);
+    std::ofstream out(marker,std::ios::trunc);
     for (const Cheat &cheat : m_cheats)
         if (cheat.enabled)
             out << cheat.name << "\n";
@@ -1386,8 +1469,10 @@ void TicoCore::ArmCheatGuard()
 
 void TicoCore::DisarmCheatGuard()
 {
-    if (!m_gamePath.empty())
-        remove(CheatFilePath(".crashguard").c_str());
+    if (!m_gamePath.empty()){
+        std::error_code ignored;
+        std::filesystem::remove(std::filesystem::u8path(CheatFilePath(".crashguard")),ignored);
+    }
 }
 
 bool TicoCore::IsHardcoreActive() const
@@ -1512,7 +1597,45 @@ bool TicoCore::SaveState(const std::string &path)
     return written;
 }
 
-bool TicoCore::LoadState(const std::string &path)
+TicoCore::RuntimeSnapshot TicoCore::CaptureRuntimeSnapshot() const
+{
+    RuntimeSnapshot snapshot;
+    snapshot.state.resize(retro_serialize_size());
+    if(snapshot.state.empty()||!retro_serialize(snapshot.state.data(),snapshot.state.size()))return {};
+    if(m_rcClient){
+        snapshot.progress.resize(rc_client_progress_size(m_rcClient));
+        if(!snapshot.progress.empty()&&
+           rc_client_serialize_progress_sized(m_rcClient,snapshot.progress.data(),snapshot.progress.size())!=RC_OK)
+            snapshot.progress.clear();
+    }
+    return snapshot;
+}
+
+bool TicoCore::RestoreRuntimeSnapshot(const RuntimeSnapshot& snapshot)
+{
+    if(snapshot.state.empty()||!retro_unserialize(snapshot.state.data(),snapshot.state.size()))return false;
+    if(m_rcClient&&(snapshot.progress.empty()||
+       rc_client_deserialize_progress_sized(m_rcClient,snapshot.progress.data(),snapshot.progress.size())!=RC_OK))
+        rc_client_deserialize_progress_sized(m_rcClient,nullptr,0);
+    return true;
+}
+
+bool TicoCore::UndoLoadState()
+{
+    if(!m_gameLoaded||IsHardcoreActive()||!CanUndoLoadState())return false;
+    const auto snapshot=std::move(m_beforeLoad);
+    DiscardLoadUndo();
+    if(m_audioFlushCallback)m_audioFlushCallback();
+    if(!RestoreRuntimeSnapshot(snapshot))return false;
+    ClearInputs();
+    ClearRewind();
+    ApplySearchFreezes();
+    retro_run();
+    ApplySearchFreezes();
+    return true;
+}
+
+bool TicoCore::LoadState(const std::string &path, bool rememberBeforeLoad)
 {
     if (!m_gameLoaded)
         return false;
@@ -1556,10 +1679,12 @@ bool TicoCore::LoadState(const std::string &path)
         m_audioFlushCallback();
     }
 
+    auto before=rememberBeforeLoad ? CaptureRuntimeSnapshot() : RuntimeSnapshot{};
     bool success = retro_unserialize(data.data(), fileSize);
 
     if (success)
     {
+        m_beforeLoad=std::move(before);
         ClearRewind();
         tico_debug_log("Loaded state from %s", path.c_str());
         // Restore achievement progress with the state; a state saved without
@@ -1589,27 +1714,74 @@ bool TicoCore::LoadState(const std::string &path)
     }
     else
     {
+        if(!before.state.empty())RestoreRuntimeSnapshot(before);
         tico_debug_log("ERROR: retro_unserialize failed");
     }
     return success;
+}
+
+void TicoCore::RewindImage::pixel(unsigned x, unsigned y, uint8_t *out) const
+{
+    const uint8_t *row = data.data() + y * pitch;
+    switch (format)
+    {
+    case RETRO_PIXEL_FORMAT_XRGB8888:
+    {
+        uint32_t p;
+        memcpy(&p, row + x * 4, 4);
+        out[0] = (p >> 16) & 0xFF;
+        out[1] = (p >> 8) & 0xFF;
+        out[2] = p & 0xFF;
+        break;
+    }
+    case RETRO_PIXEL_FORMAT_0RGB1555:
+    {
+        uint16_t p;
+        memcpy(&p, row + x * 2, 2);
+        out[0] = ((p >> 10) & 0x1F) * 255 / 31;
+        out[1] = ((p >> 5) & 0x1F) * 255 / 31;
+        out[2] = (p & 0x1F) * 255 / 31;
+        break;
+    }
+    default: // RGB565
+    {
+        uint16_t p;
+        memcpy(&p, row + x * 2, 2);
+        out[0] = ((p >> 11) & 0x1F) * 255 / 31;
+        out[1] = ((p >> 5) & 0x3F) * 255 / 63;
+        out[2] = (p & 0x1F) * 255 / 31;
+        break;
+    }
+    }
+    out[3] = 255;
 }
 
 void TicoCore::ClearRewind()
 {
     m_rewind.clear();
     m_rewindBytes=0;
+    m_rewindFrame=0;
 }
 
-void TicoCore::RecordRewind()
+void TicoCore::RecordRewind(const RewindImage& image, int intervalMs, int maximum)
 {
     if(!m_gameLoaded||IsHardcoreActive()){
         ClearRewind();
         return;
     }
-    constexpr std::size_t byteLimit=16*1024*1024, pointLimit=90;
+    constexpr std::size_t byteLimit=64*1024*1024;
+    const auto pointLimit=static_cast<std::size_t>(std::clamp(maximum,1,600));
+    const auto interval=std::max(1L,std::lround(intervalMs*.001*std::max(1.0,m_fps)));
+    const auto discardOldest=[&]{
+        m_rewindBytes-=m_rewind.front().size();
+        m_rewind.pop_front();
+    };
+    while(m_rewind.size()>pointLimit)discardOldest();
+    if(image.data.empty()||(!m_rewind.empty()&&m_rewindFrame-m_rewind.back().frame<static_cast<std::uint64_t>(interval)))return;
     const auto stateSize=retro_serialize_size();
     const auto progressSize=m_rcClient?rc_client_progress_size(m_rcClient):0;
-    if(!stateSize||stateSize>byteLimit||progressSize>byteLimit-stateSize)return;
+    if(!stateSize||image.data.size()>byteLimit||stateSize>byteLimit-image.data.size()||
+       progressSize>byteLimit-image.data.size()-stateSize)return;
     RewindPoint point;
     point.state.resize(stateSize);
     if(!retro_serialize(point.state.data(),stateSize))return;
@@ -1618,30 +1790,49 @@ void TicoCore::RecordRewind()
         if(rc_client_serialize_progress_sized(m_rcClient,point.progress.data(),progressSize)!=RC_OK)
             point.progress.clear();
     }
-    while(!m_rewind.empty()&&(m_rewindBytes+point.size()>byteLimit||m_rewind.size()>=pointLimit)){
-        m_rewindBytes-=m_rewind.front().size();
-        m_rewind.pop_front();
-    }
+    point.frame=m_rewindFrame;
+    point.image=image;
+    while(!m_rewind.empty()&&(m_rewindBytes+point.size()>byteLimit||m_rewind.size()>=pointLimit))discardOldest();
     m_rewindBytes+=point.size();
     m_rewind.push_back(std::move(point));
 }
 
 bool TicoCore::RewindStep()
 {
-    if(!m_gameLoaded||IsHardcoreActive()||m_rewind.empty())return false;
-    auto point=std::move(m_rewind.back());
-    m_rewind.pop_back();
-    m_rewindBytes-=point.size();
+    return !m_rewind.empty()&&RestoreRewind(m_rewind.size()-1,false);
+}
+
+double TicoCore::RewindSeconds(std::size_t index) const
+{
+    return (m_rewindFrame-m_rewind.at(index).frame)/std::max(1.0,m_fps);
+}
+
+bool TicoCore::RestoreRewind(std::size_t index, bool protectCurrent)
+{
+    if(!m_gameLoaded||IsHardcoreActive()||index>=m_rewind.size())return false;
+    std::vector<std::uint8_t> backup;
+    if(protectCurrent){
+        backup.resize(retro_serialize_size());
+        if(backup.empty()||!retro_serialize(backup.data(),backup.size()))return false;
+    }
+    const auto& point=m_rewind[index];
     if(!retro_unserialize(point.state.data(),point.state.size())){
-        ClearRewind();
+        if(!backup.empty())retro_unserialize(backup.data(),backup.size());
+        else ClearRewind();
         return false;
     }
     if(m_rcClient&&(point.progress.empty()||rc_client_deserialize_progress_sized(m_rcClient,point.progress.data(),point.progress.size())!=RC_OK))
         rc_client_deserialize_progress_sized(m_rcClient,nullptr,0);
     ClearInputs();
-    m_renderingRewind=true;
-    retro_run();
-    m_renderingRewind=false;
+    m_rewindFrame=point.frame;
+    const auto& frame=point.image;
+    m_frameWidth=frame.width;
+    m_frameHeight=frame.height;
+    if(m_videoCallback)m_videoCallback(frame.data.data(),frame.width,frame.height,frame.pitch,frame.format);
+    while(m_rewind.size()>index){
+        m_rewindBytes-=m_rewind.back().size();
+        m_rewind.pop_back();
+    }
     return true;
 }
 
@@ -1666,7 +1857,7 @@ void TicoCore::VideoRefreshCallback(const void *data, unsigned width,
 
 void TicoCore::AudioSampleCallback(int16_t left, int16_t right)
 {
-    if (s_instance && !s_instance->m_renderingRewind && s_instance->m_audioSampleCallback)
+    if (s_instance && s_instance->m_audioSampleCallback)
     {
         s_instance->m_audioSampleCallback(left, right);
     }
@@ -1674,7 +1865,7 @@ void TicoCore::AudioSampleCallback(int16_t left, int16_t right)
 
 size_t TicoCore::AudioSampleBatchCallback(const int16_t *data, size_t frames)
 {
-    if (s_instance && !s_instance->m_renderingRewind && s_instance->m_audioSampleBatchCallback)
+    if (s_instance && s_instance->m_audioSampleBatchCallback)
     {
         return s_instance->m_audioSampleBatchCallback(data, frames);
     }

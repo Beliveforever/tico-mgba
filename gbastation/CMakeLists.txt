@@ -3,7 +3,11 @@ project(WoPlay_mGBA LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
-set(FRONTEND "${ROOT}/../WoPlay" CACHE PATH "WoPlay frontend source")
+set(frontend_default "${ROOT}/../WoPlay")
+if(NOT EXISTS "${frontend_default}/CMakeLists.txt")
+    set(frontend_default "${ROOT}/../GBAStationEX")
+endif()
+set(FRONTEND "${frontend_default}" CACHE PATH "WoPlay frontend source")
 set(TICO "${ROOT}/tico")
 set(IMGUI "${FRONTEND}/third_party/imgui")
 set(GBS_CORE_SDK_ONLY ON CACHE BOOL "" FORCE)
@@ -45,7 +49,7 @@ target_include_directories(rcheevos PUBLIC "${ROOT}/rcheevos/include" PRIVATE "$
 target_compile_definitions(rcheevos PUBLIC RC_CLIENT_SUPPORTS_HASH)
 
 set(sources
-    session_host.cpp menu_host.cpp state_store.cpp menu_effects.cpp
+    session_host.cpp menu_host.cpp state_store.cpp menu_effects.cpp rewind_hud.cpp
     "${TICO}/TicoMain.cpp" "${TICO}/TicoCore.cpp" "${TICO}/UsbStorage.cpp"
     "${TICO}/TicoVulkan.cpp" "${TICO}/TicoShaderChain.cpp" "${TICO}/TicoSlang.cpp"
     "${TICO}/overlay/imgui_overlay.cpp" "${TICO}/overlay/overlay_ui.cpp" "${TICO}/overlay/ra_alerts.cpp"
@@ -64,7 +68,7 @@ target_include_directories(woplay-mgba PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gene
     "${TICO}/deps/SPIRV-Reflect" "${ROOT}/src/platform/libretro"
     "${LRC}/include")
 target_compile_definitions(woplay-mgba PRIVATE WOPLAY_HOST IMGUI_IMPL_VULKAN_NO_PROTOTYPES
-    TICO_APP_VERSION="3.0.2-woplay.3")
+    TICO_APP_VERSION="3.0.2-woplay.9")
 target_link_libraries(woplay-mgba PRIVATE gbs::core_ui mgba_libretro rcheevos glslang
     glslang-default-resource-limits Threads::Threads)
 
@@ -102,7 +106,29 @@ if(GBS_PLATFORM STREQUAL "switch")
         DEPENDS woplay-mgba core.nacp ${tico_romfs_assets} "${SIDEBAR_FONT}" "${TICO}/module/settings.json" VERBATIM)
     add_custom_target(woplay_mgba_nro ALL DEPENDS woplay-mgba.nro)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/woplay-mgba.nro" DESTINATION .)
-else()
+elseif(GBS_PLATFORM STREQUAL "windows")
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "The WoPlay Windows core requires a 64-bit toolchain")
+    endif()
+    find_package(SDL2 REQUIRED CONFIG)
+    find_package(SDL2_mixer REQUIRED CONFIG)
+    find_package(CURL REQUIRED)
+    find_package(LibArchive REQUIRED)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
+    pkg_get_variable(sodium_library_dir libsodium libdir)
+    get_filename_component(sodium_bin "${sodium_library_dir}/../bin" ABSOLUTE)
+    get_filename_component(compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    target_compile_definitions(woplay-mgba PRIVATE VK_NO_PROTOTYPES NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(woplay-mgba PRIVATE SDL2::SDL2main SDL2::SDL2 SDL2_mixer::SDL2_mixer
+        CURL::libcurl LibArchive::LibArchive PkgConfig::SODIUM)
+    install(TARGETS woplay-mgba RUNTIME_DEPENDENCY_SET mgba_runtime RUNTIME DESTINATION .)
+    install(RUNTIME_DEPENDENCY_SET mgba_runtime
+        DIRECTORIES "$<TARGET_FILE_DIR:SDL2::SDL2>" "${compiler_bin}" "${sodium_bin}"
+        PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
+        POST_EXCLUDE_REGEXES ".*[/\\\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\\\].*"
+        RUNTIME DESTINATION .)
+elseif(GBS_PLATFORM STREQUAL "macos")
     find_package(SDL2 REQUIRED CONFIG)
     find_package(CURL REQUIRED)
     find_library(MOLTENVK MoltenVK REQUIRED)
@@ -135,10 +161,12 @@ else()
     target_link_libraries(woplay-mgba PRIVATE SDL2::SDL2 SDL2_mixer::SDL2_mixer-static
         CURL::libcurl archive_static sodium_local ${CMAKE_DL_LIBS})
     install(TARGETS woplay-mgba RUNTIME DESTINATION .)
+else()
+    message(FATAL_ERROR "WoPlay mGBA does not have a build for ${GBS_PLATFORM}")
 endif()
 
 install(FILES module/module.json "${TICO}/module/settings.json" DESTINATION .)
 install(DIRECTORY "${TICO}/lang" "${TICO}/shaders" "${TICO}/module/gamelists" DESTINATION .)
 install(DIRECTORY "${FRONTEND}/assets/fonts" DESTINATION ui/assets)
 install(FILES "${FRONTEND}/assets/frontend/focus_ring_gradient.png"
-    "${FRONTEND}/assets/frontend/avatar.png" DESTINATION ui/assets/frontend)
+    "${FRONTEND}/assets/frontend/avatar-default.webp" DESTINATION ui/assets/frontend)

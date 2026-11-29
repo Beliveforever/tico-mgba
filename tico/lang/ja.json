@@ -211,5 +211,9 @@
     "settings_mgba_value_up": "上",
     "settings_mgba_value_use_device_sensor_if_available": "利用可能な場合は端末センサーを使用する",
     "settings_mgba_vibration": "振動",
-    "settings_mgba_vibration_strength": "振動の強さ"
+    "settings_mgba_vibration_strength": "振動の強さ",
+    "settings_mgba_rewind_interval_ms": "Capture interval (ms)",
+    "settings_mgba_rewind_max_frames": "Maximum rewind frames",
+    "settings_mgba_rewind_speed": "Rewind speed",
+    "settings_mgba_value_visual": "ビジュアル"
 }

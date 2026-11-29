@@ -210,5 +210,9 @@
     "settings_mgba_value_up": "Arriba",
     "settings_mgba_value_use_device_sensor_if_available": "Utilizar dispositivo sensor si está disponible",
     "settings_mgba_vibration": "Vibración",
-    "settings_mgba_vibration_strength": "Intensidad de vibración"
+    "settings_mgba_vibration_strength": "Intensidad de vibración",
+    "settings_mgba_rewind_interval_ms": "Capture interval (ms)",
+    "settings_mgba_rewind_max_frames": "Maximum rewind frames",
+    "settings_mgba_rewind_speed": "Rewind speed",
+    "settings_mgba_value_visual": "Visual"
 }

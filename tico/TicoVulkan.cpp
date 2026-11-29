@@ -905,7 +905,7 @@ void DeferDestroyBuffer(Buffer &buf)
     DeferDestroy([copy]() mutable { DestroyBuffer(copy); });
 }
 
-ImTextureID CreateTextureRGBA(const unsigned char *rgba, int width, int height)
+ImTextureID CreateTextureRGBA(const unsigned char *rgba, int width, int height, VkCommandBuffer frame)
 {
     if (!s_imguiReady || !rgba || width <= 0 || height <= 0)
         return ImTextureID_Invalid;
@@ -924,7 +924,13 @@ ImTextureID CreateTextureRGBA(const unsigned char *rgba, int width, int height)
     }
     memcpy(staging.mapped, rgba, (size_t)size);
 
-    VkCommandBuffer cmd = BeginOneShot();
+    tex.descriptor = ImGui_ImplVulkan_AddTexture(tex.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (!tex.descriptor) {
+        DestroyBuffer(staging);
+        DestroyImage(tex.image);
+        return ImTextureID_Invalid;
+    }
+    VkCommandBuffer cmd = frame ? frame : BeginOneShot();
     TransitionImage(cmd, tex.image.image, 1, VK_IMAGE_LAYOUT_UNDEFINED,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
                     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -937,11 +943,13 @@ ImTextureID CreateTextureRGBA(const unsigned char *rgba, int width, int height)
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
                     VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    EndOneShot(cmd);
-    DestroyBuffer(staging);
+    if (frame) DeferDestroyBuffer(staging);
+    else {
+        EndOneShot(cmd);
+        DestroyBuffer(staging);
+    }
 
     tex.image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    tex.descriptor = ImGui_ImplVulkan_AddTexture(tex.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     s_textures.push_back(tex);
     return (ImTextureID)tex.descriptor;
 }

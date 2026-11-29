@@ -501,6 +501,52 @@
                 {
                   "label": "Toggle",
                   "value": "toggle"
+                },
+                {
+                  "label": "Visual",
+                  "value": "visual"
+                }
+              ]
+            },
+            {
+              "key": "rewind_interval_ms",
+              "label": "settings_mgba_rewind_interval_ms",
+              "type": "integer",
+              "default": 200,
+              "min": 50,
+              "max": 2000,
+              "step": 50
+            },
+            {
+              "key": "rewind_max_frames",
+              "label": "settings_mgba_rewind_max_frames",
+              "type": "integer",
+              "default": 90,
+              "min": 10,
+              "max": 600,
+              "step": 10
+            },
+            {
+              "key": "rewind_speed",
+              "label": "settings_mgba_rewind_speed",
+              "type": "enum",
+              "default": "2",
+              "choices": [
+                {
+                  "label": "0.5×",
+                  "value": "0.5"
+                },
+                {
+                  "label": "1×",
+                  "value": "1"
+                },
+                {
+                  "label": "2×",
+                  "value": "2"
+                },
+                {
+                  "label": "4×",
+                  "value": "4"
                 }
               ]
             }
@@ -1066,6 +1112,52 @@
               "type": "binding",
               "default": "StickL",
               "choices_ref": "standalone_buttons"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "settings_mgba_tab_game",
+      "gameplay": true,
+      "sections": [
+        {
+          "title": "settings_mgba_section_game",
+          "options": [
+            {
+              "key": "auto_save_on_exit",
+              "label": "settings_mgba_auto_save_exit",
+              "type": "bool",
+              "default": "enabled"
+            },
+            {
+              "key": "resume_on_launch",
+              "label": "settings_mgba_resume_on_launch",
+              "description": "settings_mgba_resume_help",
+              "type": "enum",
+              "default": "never",
+              "choices": [
+                {"label": "settings_mgba_start_fresh", "value": "never"},
+                {"label": "settings_mgba_load_auto_save", "value": "always"}
+              ]
+            },
+            {
+              "key": "remember_cheat_switches",
+              "label": "settings_mgba_remember_cheats",
+              "description": "settings_mgba_remember_cheats_help",
+              "type": "enum",
+              "default": "disabled",
+              "choices": [
+                {"label": "settings_mgba_remember", "value": "enabled"},
+                {"label": "settings_mgba_forget", "value": "disabled"}
+              ]
+            },
+            {
+              "key": "undo_load_state",
+              "label": "settings_mgba_undo_load",
+              "description": "settings_mgba_undo_load_help",
+              "type": "bool",
+              "default": "enabled"
             }
           ]
         }

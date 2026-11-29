@@ -2295,6 +2295,57 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info* i
 	return false;
 }
 
+/* Live work RAM in bus order. Call between retro_run calls. */
+bool tico_work_ram(unsigned region, const uint8_t** data, size_t* size, uint32_t* address, uint32_t* bank) {
+	if (!core || region > 1) {
+		return false;
+	}
+	*bank = 0;
+	switch (core->platform(core)) {
+#ifdef M_CORE_GBA
+	case mPLATFORM_GBA: {
+		const struct GBA* gba = core->board;
+		*data = region ? (const uint8_t*) gba->memory.iwram : (const uint8_t*) gba->memory.wram;
+		*size = region ? GBA_SIZE_IWRAM : GBA_SIZE_EWRAM;
+		*address = region ? GBA_BASE_IWRAM : GBA_BASE_EWRAM;
+		return *data != NULL;
+	}
+#endif
+#ifdef M_CORE_GB
+	case mPLATFORM_GB: {
+		const struct GB* gb = core->board;
+		*data = region ? gb->memory.wramBank : gb->memory.wram;
+		*size = GB_SIZE_WORKING_RAM_BANK0;
+		*address = region ? GB_BASE_WORKING_RAM_BANK1 : GB_BASE_WORKING_RAM_BANK0;
+		*bank = region ? gb->memory.wramCurrentBank : 0;
+		return *data != NULL;
+	}
+#endif
+	default:
+		return false;
+	}
+}
+
+bool tico_write_work_ram(uint32_t address, uint32_t bank, unsigned width, uint32_t value) {
+	if (width != 1 && width != 2 && width != 4) {
+		return false;
+	}
+	for (unsigned region = 0; region < 2; ++region) {
+		const uint8_t* data;
+		size_t size;
+		uint32_t base, activeBank;
+		if (!tico_work_ram(region, &data, &size, &base, &activeBank) ||
+		    bank != activeBank || address < base || size < width || address - base > size - width) {
+			continue;
+		}
+		for (unsigned i = 0; i < width; ++i) {
+			core->busWrite8(core, address + i, (uint8_t) (value >> (8 * i)));
+		}
+		return true;
+	}
+	return false;
+}
+
 void* retro_get_memory_data(unsigned id) {
 	switch (id) {
 	case RETRO_MEMORY_SAVE_RAM:

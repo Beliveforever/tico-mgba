@@ -4,6 +4,7 @@
 
 #include "overlay/tico_config.h"
 #include "../TicoSession.h"
+#include "../TicoSafeFile.h"
 
 #include <algorithm>
 #include <array>
@@ -36,9 +37,7 @@ constexpr std::array<const char*, 3> kConfigPaths = {{
 constexpr const char* kDefaultWritableConfigPath = "sdmc:/tico/config/cores/mgba.jsonc";
 
 void EnsureWritableConfigDirectory() {
-    mkdir("sdmc:/tico", 0777);
-    mkdir("sdmc:/tico/config", 0777);
-    mkdir("sdmc:/tico/config/cores", 0777);
+    TicoSafeFile::MakeDirs("sdmc:/tico/config/cores");
 }
 
 // Strips // line and /* */ block comments so a .jsonc file parses as plain JSON.
@@ -525,8 +524,7 @@ private:
         if (!game_active || game_file.empty()) {
             return true;
         }
-        mkdir("sdmc:/tico/config/games", 0777);
-        mkdir(GameDir().c_str(), 0777);
+        TicoSafeFile::MakeDirs(GameDir());
         const std::string serialized = game_root.dump(2);
         std::FILE* fp = std::fopen(game_file.c_str(), "wb");
         if (!fp) {

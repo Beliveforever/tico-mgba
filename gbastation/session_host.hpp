@@ -22,6 +22,11 @@ struct StateRequest {
     StateGroup group;
     int slot = 0;
 };
+struct RewindSettings {
+    int intervalMs = 200, maximum = 90;
+    double speed = 2;
+    bool visual = false;
+};
 #ifdef WOPLAY_HOST
 bool active();
 bool initialize(int argc, char** argv);
@@ -45,11 +50,13 @@ std::string shaderPreferenceKey();
 std::uint64_t displayConfigRevision();
 std::string overlayPath();
 std::string cheatsFile(const char* extension);
+std::string cheatSwitchFile();
 std::string chooseCheatFile(const std::string& source);
 std::string option(std::string_view key, std::string_view fallback = {});
 std::string optionJson(std::string_view key);
 void setOptionJson(const std::string& key, const std::string& value);
 std::vector<std::pair<std::string, std::string>> nativeOptions(bool running);
+RewindSettings rewindSettings();
 void beginGame();
 void frame();
 void pause();
@@ -76,11 +83,13 @@ inline std::string shaderPreferenceKey() { return {}; }
 inline std::uint64_t displayConfigRevision() { return 0; }
 inline std::string overlayPath() { return {}; }
 inline std::string cheatsFile(const char*) { return {}; }
+inline std::string cheatSwitchFile() { return {}; }
 inline std::string chooseCheatFile(const std::string&) { return {}; }
 inline std::string option(std::string_view, std::string_view value = {}) { return std::string(value); }
 inline std::string optionJson(std::string_view) { return {}; }
 inline void setOptionJson(const std::string&, const std::string&) {}
 inline std::vector<std::pair<std::string, std::string>> nativeOptions(bool) { return {}; }
+inline RewindSettings rewindSettings() { return {}; }
 inline void beginGame() {}
 inline void frame() {}
 inline void pause() {}

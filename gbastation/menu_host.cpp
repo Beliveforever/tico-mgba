@@ -1,3 +1,4 @@
+#include <SDL.h>
 #include "menu_host.hpp"
 #include "menu_effects.hpp"
 #include "session_host.hpp"
@@ -6,7 +7,8 @@
 #include "TicoUtils.h"
 #include "TicoVulkan.h"
 #include "woplay/menus/core_menu.hpp"
-#include <SDL.h>
+#include "woplay/ui_components/opacity.hpp"
+#include "woplay/ui_components/text_color_policy.hpp"
 #include <algorithm>
 #include <ctime>
 #include <map>
@@ -70,6 +72,8 @@ std::optional<woplay_host::StateRequest> pendingState;
 using woplay_host::StateGroup;
 using woplay_host::StateOperation;
 ui::UiStyle style;
+ui::ReadableText readableText;
+bool automaticText = false;
 std::unique_ptr<menus::CoreMenu> menu;
 std::unique_ptr<VulkanMenuEffects> effects;
 TicoCore* running = nullptr;
@@ -122,7 +126,12 @@ menus::StateSlot slotPreview(menus::SlotGroup group, int slot) {
         const auto time = static_cast<std::time_t>(state.savedAt);
         std::tm local{};
         char formatted[32]{};
-        if (localtime_r(&time,&local) && std::strftime(formatted,sizeof(formatted),"%Y-%m-%d %H:%M:%S",&local))
+#ifdef _WIN32
+        const bool localTime = localtime_s(&local, &time) == 0;
+#else
+        const bool localTime = localtime_r(&time, &local) != nullptr;
+#endif
+        if (localTime && std::strftime(formatted,sizeof(formatted),"%Y-%m-%d %H:%M:%S",&local))
             cache.entry.savedAt = formatted;
         std::string error;
         const auto image = resources::loadImageFile((state.file.parent_path() / "preview.png").string(),error);
@@ -167,9 +176,38 @@ std::vector<std::pair<std::string,std::string>> presets() {
 std::string translate(const std::string& key) {
     const auto found = translations.find(key);
     if (found != translations.end() && found->is_string()) return found->get<std::string>();
+    if (key == "Hold" || key == "Toggle" || key == "Visual") {
+        const auto* value = key == "Hold" ? "hold" : key == "Toggle" ? "toggle" : "visual";
+        const auto option = translations.find(std::string("settings_mgba_value_")+value);
+        if (option != translations.end() && option->is_string()) return option->get<std::string>();
+    }
     if (chinese) return key;
     static const std::map<std::string,std::string> common{
         {"暂停菜单","Pause menu"}, {"继续游戏","Resume"}, {"即时存档","Save states"}, {"按键设置","Controls"},
+        {"游戏操作","Game actions"}, {"画面与系统","Display and system"}, {"游戏","Game"},
+        {"返回游戏","Resume"}, {"关闭暂停菜单，继续当前游戏。","Close the pause menu and resume the game."},
+        {"将当前画面和进度存到选定档位。","Save the current progress to the selected slot."},
+        {"从选定的即时存档恢复游戏进度。","Restore progress from the selected save state."},
+        {"管理当前游戏的金手指文件和内存搜索。","Manage cheats and search the current game's memory."},
+        {"调整游戏画面的尺寸、位置、遮罩和着色器。","Adjust size, position, overlay, and shaders."},
+        {"调整游戏按键、快捷键和摇杆输入。","Edit buttons, shortcuts and stick input."},
+        {"调整核心选项和当前游戏的运行行为。","Edit core options and game behavior."},
+        {"保存游戏进度并返回 WoPlay。","Save game progress and return to WoPlay."},
+        {"可以重置当前游戏，或退出并返回 WoPlay。","Reset the current game, or exit and return to WoPlay."},
+        {"双击 ZL 取消读档","Double-tap ZL to undo load"},
+        {"双击 ZL 或 F9 取消读档","Double-tap ZL or F9 to undo load"},
+        {"已取消读档","State load undone"}, {"取消读档失败","Could not undo state load"},
+        {"打开菜单","Open menu"}, {"菜单快捷键未设置","Menu shortcut is unassigned"},
+        {"恢复为全局设置","Restore global setting"}, {"应用到全局","Apply globally"}, {"全局设置","Global setting"},
+        {"映射为：","Mapped to:"}, {"或","or"}, {" 键"," button"}, {"加号","Plus"}, {"减号","Minus"},
+        {"方向键上","D-pad Up"}, {"方向键下","D-pad Down"}, {"方向键左","D-pad Left"}, {"方向键右","D-pad Right"},
+        {"向上","Up"}, {"向下","Down"}, {"向左","Left"}, {"向右","Right"},
+        {"倒带","Rewind"}, {"回到过去的时间点","Go back to an earlier moment"},
+        {"将恢复到该时间点的游戏状态","Restore the game state from this point"},
+        {"现在（0.0 秒）","Now (0.0 s)"}, {"秒","s"}, {"选择时间点","Select time"},
+        {"长按连续移动","Hold to scrub"}, {"倒带快捷键","Rewind shortcut"}, {"回到此处","Return here"},
+        {"还没有可用的倒带记录","No rewind history yet"}, {"无法恢复所选的倒带记录","Could not restore the rewind point"},
+        {"左摇杆","Left stick"}, {"右摇杆","Right stick"}, {"按下左摇杆","Left stick press"}, {"按下右摇杆","Right stick press"},
         {"核心设置","Core settings"}, {"游戏设置","Game settings"}, {"退出游戏","Quit game"},
         {"确认","Confirm"}, {"取消","Cancel"}, {"返回","Back"}, {"进入子页","Enter page"}, {"自动存档","Auto save"},
         {"未设置","Unassigned"}, {"当前绑定","Current binding"}, {"替换绑定","Replace"},
@@ -177,6 +215,28 @@ std::string translate(const std::string& key) {
         {"先松开确认键","Release the confirm button first"},
         {"按住按键、组合键或拨动摇杆，松开后保存","Hold the buttons or move a stick. Release to save."},
         {"绑定过长，请替换或清除后重试","Too many inputs. Replace or clear a binding first."},
+        {"内存搜索","RAM search"}, {"金手指文件","Cheat file"}, {"等待游戏内存","Waiting for game RAM"},
+        {"数值位宽","Width"}, {"无符号","Unsigned"}, {"有符号","Signed"}, {"十进制","Decimal"}, {"十六进制","Hex"},
+        {"自动对齐","Aligned"}, {"逐字节","Every byte"}, {"首次扫描","First scan"}, {"再次筛选","Next scan"},
+        {"精确数值","Exact value"}, {"未知初始值","Unknown initial value"}, {"等于","Equal"},
+        {"不等于","Not equal"}, {"已变化","Changed"}, {"未变化","Unchanged"}, {"增加","Increased"},
+        {"减少","Decreased"}, {"增加指定量","Increased by"}, {"减少指定量","Decreased by"}, {"变化量","Delta"},
+        {"数值 · 十进制","Value · decimal"}, {"数值 · 十六进制","Value · hex"}, {"重置扫描","Reset scan"},
+        {"返回游戏改变数值，再继续筛选。","Return to the game, change the value, then filter again."},
+        {"搜索结果","Results"}, {"候选地址","Matches"}, {"筛选前","Before filter"},
+        {"地址","Address"}, {"当前值","Current"}, {"上次值","Previous"}, {"没有匹配的地址","No matches"},
+        {"已添加到金手指","Added to cheats"}, {"当前核心不支持内存搜索","RAM search is unavailable"},
+        {"锁定／解锁","Toggle freeze"}, {"多选","Multi-select"}, {"退出多选","Exit multi-select"},
+        {"勾选","Mark"}, {"已选","Selected"}, {"修改内存数值","Edit memory value"},
+        {"请先勾选地址","Mark at least one address"}, {"部分地址当前不可用","Some addresses are unavailable"},
+        {"项。修改、锁定和添加会作用于所选地址。","addresses. Actions apply to the selection."},
+        {"当前值每秒刷新。锁定在游戏运行时持续生效。","Values refresh every second. Frozen values persist during play."},
+        {"上一级","Parent folder"}, {"此目录没有金手指文件","No cheat files in this folder"},
+        {"添加金手指","Add cheat"}, {"打开","Open"}, {"关闭","Close"}, {"应用","Apply"},
+        {"当前游戏没有可搜索的内存","No searchable game RAM"},
+        {"游戏已重载，请重新扫描","The game was reloaded. Start a new scan."},
+        {"请输入该位宽内的正整数变化量","Enter a positive delta within the selected width."},
+        {"请输入符合位宽与符号类型的数值","Enter a value within the selected width and signedness."},
         {"槽位","Slot"}, {"空槽位","Empty"}, {"无缩略图","No preview"}, {"已保存","Saved"}, {"读取即时存档","Load state"},
         {"只读","Read only"}, {"覆盖存档","Overwrite"},
         {"保存即时存档","Save state"}, {"保存后退出游戏并返回 WoPlay？","Save and return to WoPlay?"},
@@ -229,6 +289,7 @@ bool initialize(std::function<void()> settingsChanged) {
         const auto& module = woplay_host::module();
         const auto& saved = woplay_host::theme();
         ui::loadStyleJson(saved.dump(), style);
+        automaticText=saved.value("text",emulation::Json::object()).value("automatic",false);
         const auto needsEffects = [](ui::Material material) {
             return material == ui::Material::Shader;
         };
@@ -252,13 +313,14 @@ bool initialize(std::function<void()> settingsChanged) {
         auto language = saved.value("locale", std::string("zh-CN"));
         language.resize(std::min<std::size_t>(language.size(), 2));
         chinese = language == "zh";
-        translations = emulation::readJson(module.root/"lang"/(language+".json"),
-                                           emulation::readJson(module.root/"lang/en.json"));
+        translations = emulation::readJson(module.root/"lang/en.json");
+        const auto local=emulation::readJson(module.root/"lang"/(language+".json"));
+        if(local.is_object())translations.update(local);
         const resources::Assets assets((module.root/"ui/assets").string());
         focusGradient = upload(assets.loadImage("frontend/focus_ring_gradient.png"));
         gameIcon = picture(woplay_host::gameIcon());
         playerAvatar = picture(woplay_host::playerAvatar());
-        if (!playerAvatar.value) playerAvatar = upload(assets.loadImage("frontend/avatar.png"));
+        if (!playerAvatar.value) playerAvatar = upload(assets.loadImage("frontend/avatar-default.webp"));
         menus::CoreActions actions;
         actions.resumePolicy = woplay_host::resumePolicy;
         actions.setResumePolicy = [](const std::string& mode) {
@@ -294,8 +356,8 @@ bool initialize(std::function<void()> settingsChanged) {
 #endif
         actions.displaySetting = woplay_host::displaySetting;
         actions.displayPreferences = woplay_host::displayPreferences;
-        if (woplay_host::launchingGame()) actions.setDisplayScope = [](bool independent) {
-            try { woplay_host::changeDisplayScope(independent); }
+        if (woplay_host::launchingGame()) actions.changeDisplayScope = [](const std::string& key,bool apply,const std::string& parameter) {
+            try { woplay_host::changeDisplayScope(key,apply,parameter); }
             catch (const std::exception& error) { notify(error.what()); }
         };
         actions.selectDisplayPreset = [](const std::string& id) {
@@ -320,12 +382,17 @@ bool initialize(std::function<void()> settingsChanged) {
         actions.translate = translate;
         actions.setting = woplay_host::setting;
         actions.overridden = woplay_host::overrides;
-        actions.setSetting = [changed = std::move(settingsChanged)](const std::string& key, const emulation::Json& value, bool game) {
+        actions.setSetting = [changed = settingsChanged](const std::string& key, const emulation::Json& value, bool game) {
             try {
                 woplay_host::changeSetting(key, value, game);
                 changed();
             } catch (const std::exception& error) { notify(error.what()); }
         };
+        if (woplay_host::launchingGame()) actions.changeSettingScope =
+            [changed = std::move(settingsChanged)](const std::string& key,bool apply) {
+                try { woplay_host::changeSettingScope(key,apply); changed(); }
+                catch (const std::exception& error) { notify(error.what()); }
+            };
         actions.cheats = [] {
             std::vector<menus::CheatEntry> entries;
             if (running&&!running->IsHardcoreActive())
@@ -341,6 +408,10 @@ bool initialize(std::function<void()> settingsChanged) {
             if(!running||running->IsHardcoreActive())return std::string{};
             const auto file=woplay_host::cheatsFile(".cheats");
             return fs::is_regular_file(fs::symlink_status(file))?file:std::string{};
+        };
+        actions.cheatBrowseDirectory=[]{
+            if (woplay_host::active()) return fs::u8path(woplay_host::cheatsFile(".cheats")).parent_path().u8string();
+            return running?fs::u8path(running->GetGamePath()).parent_path().u8string():std::string{};
         };
         actions.openCheatFile=[](const std::string& path){
             try{
@@ -394,15 +465,32 @@ bool initialize(std::function<void()> settingsChanged) {
                 return true;
             }catch(const std::exception& error){notify(error.what());return false;}
         };
-        actions.readMemory=[]{
-            std::vector<menus::MemoryRegion> regions;
-            if(running)for(auto& [base,bytes]:running->SearchableMemory())
-                regions.push_back({base,std::move(bytes)});
-            return regions;
+        actions.memoryGame=[] { return running ? running->MemoryGame() : 0; };
+        actions.writeMemory=[](std::uint32_t address,std::uint32_t bank,unsigned width,std::uint32_t value){
+            return running&&running->WriteSearchMemory(address,bank,width,value);
+        };
+        actions.setMemoryFreeze=[](std::uint32_t address,std::uint32_t bank,unsigned width,std::uint32_t value,bool enabled){
+            return running&&running->SetSearchFreeze(address,bank,width,value,enabled);
+        };
+        actions.clearMemoryFreezes=[] { if(running)running->ClearSearchFreezes(); };
+        actions.readMemory=[] {
+            menus::MemorySnapshot snapshot;
+            if(running) {
+                snapshot.game=running->MemoryGame();
+                for(auto& [base,bank,bytes]:running->SearchableMemory()) {
+                    const std::string name=base==0x02000000?"EWRAM":base==0x03000000?"IWRAM":
+                        base==0xC000?"WRAM 0":"WRAM "+std::to_string(bank);
+                    snapshot.regions.push_back({base,std::move(bytes),bank,name});
+                }
+            }
+            return snapshot;
         };
         actions.shaderPresets = presets;
         actions.shaderPresetPath = woplay_host::configuredShaderPath;
-        actions.setShaderPreset = [](const std::string& path) { if (shader.select) shader.select(path); };
+        actions.setShaderPreset = [](const std::string& path) {
+            try { woplay_host::changeDisplay("shaderPreset",path); }
+            catch (const std::exception& error) { notify(error.what()); }
+        };
         actions.shaderParameters = [] {
             std::vector<menus::ShaderParameter> parameters;
             if (shader.parameters)
@@ -411,9 +499,13 @@ bool initialize(std::function<void()> settingsChanged) {
             return parameters;
         };
         actions.setShaderParameter = [](const std::string& name, float value) {
-            if (shader.set_parameter) shader.set_parameter(name, value);
+            try { woplay_host::changeShaderParameter(name,value); }
+            catch (const std::exception& error) { notify(error.what()); }
         };
-        actions.resetShaderParameters = [] { if (shader.reset_parameters) shader.reset_parameters(); };
+        actions.resetShaderParameters = [] {
+            try { woplay_host::resetShaderParameters(); }
+            catch (const std::exception& error) { notify(error.what()); }
+        };
         menu = std::make_unique<menus::CoreMenu>(textures, fonts, module, std::move(actions));
         if (!woplay_host::launchingGame()) menu->showSettings();
         return true;
@@ -425,16 +517,42 @@ bool initialize(std::function<void()> settingsChanged) {
 
 void visible(bool show) { if (menu) menu->setVisible(show); }
 void offerResume() { if (menu) menu->offerResume(); }
+void showMenuTip(std::string binding) { if (menu) menu->showMenuTip(std::move(binding)); }
 void shaders(ShaderCallbacks callbacks) { shader = std::move(callbacks); }
-void draw(TicoCore* core, ImVec4 frame) {
+void draw(TicoCore* core, ImVec4 frame, const std::function<float(ImVec2)>& backdrop) {
     if (!menu) return;
     running = core;
     if (effects) effects->beginFrame();
     ui::ScopedUiStyle config(style);
     ui::ScopedEffects material(effects.get());
     ui::ScopedFocusGradient focus(textures.textureRef(focusGradient));
+    readableText.beginFrame(ImGui::GetTime(),0,automaticText);
+    if(automaticText)readableText.setBackdrop(backdrop);
+    const ui::ScopedTextColorPolicy textPolicy(automaticText?&readableText:nullptr);
     menu->draw({woplay_host::title(),{textures.textureRef(gameIcon)},{textures.textureRef(playerAvatar)},
                 woplay_host::sessionSeconds(),{{frame.x,frame.y},{frame.x+frame.z,frame.y+frame.w}}});
+}
+
+void drawLoadUndoHint(float seconds) {
+    if(!menu||seconds<=0)return;
+    const auto canvas=ui::Canvas::current();
+    const float s=canvas.scale;
+    const auto label=translate(
+#ifdef __SWITCH__
+        "双击 ZL 取消读档"
+#else
+        "双击 ZL 或 F9 取消读档"
+#endif
+    );
+    const auto right=canvas.viewportOrigin.x+canvas.viewportSize.x-28*s;
+    const auto bottom=canvas.viewportOrigin.y+canvas.viewportSize.y-27*s;
+    const auto width=fonts.text->CalcTextSizeA(ui::fontSize(17*s),10000,0,label.c_str()).x+94*s;
+    auto& draw=*ImGui::GetForegroundDrawList();
+    ui::ScopedUiStyle config(style);
+    ui::ScopedEffects material(effects.get());
+    ui::ScopedDrawOpacity opacity(draw,std::min(1.F,std::min(3.F-seconds,seconds)*7.F));
+    ui::toast(draw,{{right-width,bottom-52*s},{right,bottom}},fonts,label.c_str(),s,
+              u8"\uE166",IM_COL32_WHITE);
 }
 
 std::optional<ImVec4> previewFrame(ImVec2 size) {
@@ -451,6 +569,15 @@ bool gamePointer(ImVec2 position, bool down) {
 
 void prepareEffects(VkCommandBuffer_T* cmd, ImDrawData& frame) {
     if (effects) effects->prepare(cmd,frame);
+}
+
+void drawGlassOverlay(const std::function<void()>& draw) {
+    auto neutral=style;
+    neutral.liquidGlass.chromaticAberration=0;
+    neutral.card.border.color={1.F,1.F,1.F,.36F};
+    ui::ScopedUiStyle theme(neutral);
+    ui::ScopedEffects material(effects.get());
+    draw();
 }
 
 void drawOverlay(ImDrawList& draw, ImVec2 bounds) {
@@ -546,6 +673,9 @@ void input(SDL_GameController* pad) {
     io.AddKeyEvent(ImGuiKey_GamepadRStickRight,capture&&axis(SDL_CONTROLLER_AXIS_RIGHTX)>16000);
 }
 bool bindingActive() { return menu&&menu->bindingActive(); }
+bool settingShortcuts() { return menu&&menu->settingShortcuts(); }
+bool memoryMarkShortcut() { return menu&&menu->memoryMarkShortcut(); }
+const resources::Fonts& menuFonts() { return fonts; }
 void touch(const SwitchFrontend::OverlayUI::TouchInput& input) {
     if (gamePointer({input.x,input.y},input.down)) return;
     auto& io = ImGui::GetIO();

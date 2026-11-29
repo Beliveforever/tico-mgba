@@ -1,4 +1,17 @@
 {
+    "settings_mgba_tab_game": "游戏",
+    "settings_mgba_section_game": "游戏启动与存档",
+    "settings_mgba_auto_save_exit": "退出自动存档",
+    "settings_mgba_resume_on_launch": "自动续玩",
+    "settings_mgba_resume_help": "重新开始，或读取最新的自动存档。",
+    "settings_mgba_start_fresh": "重新开始",
+    "settings_mgba_load_auto_save": "读取最新自动存档",
+    "settings_mgba_remember_cheats": "金手指开关状态",
+    "settings_mgba_remember_cheats_help": "下次启动游戏时是否保留金手指开关状态。",
+    "settings_mgba_remember": "保存",
+    "settings_mgba_forget": "不保存",
+    "settings_mgba_undo_load": "取消读档功能",
+    "settings_mgba_undo_load_help": "读档后 3 秒内双击 ZL，可恢复读档前的进度。",
     "emulator_save_state": "保存状态",
     "emulator_load_state": "加载状态",
     "emulator_settings": "设置",
@@ -214,5 +227,9 @@
     "settings_mgba_value_up": "上",
     "settings_mgba_value_use_device_sensor_if_available": "如果可用则使用设备传感器",
     "settings_mgba_vibration": "振动",
-    "settings_mgba_vibration_strength": "振动强度"
+    "settings_mgba_vibration_strength": "振动强度",
+    "settings_mgba_rewind_interval_ms": "倒带帧保存间隔（毫秒）",
+    "settings_mgba_rewind_max_frames": "最大倒带帧数量",
+    "settings_mgba_rewind_speed": "倒带速度",
+    "settings_mgba_value_visual": "可视化"
 }

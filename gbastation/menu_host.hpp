@@ -10,6 +10,7 @@
 class TicoCore;
 struct _SDL_GameController;
 struct VkCommandBuffer_T;
+namespace gbastation::resources { struct Fonts; }
 namespace woplay_menu {
 using Action = SwitchFrontend::OverlayUI::Action;
 using ShaderCallbacks = SwitchFrontend::OverlayUI::ShaderCallbacks;
@@ -18,16 +19,22 @@ bool loadFonts();
 bool initialize(std::function<void()> settingsChanged);
 void visible(bool show);
 void offerResume();
+void showMenuTip(std::string binding);
 void shaders(ShaderCallbacks callbacks);
-void draw(TicoCore* core, ImVec4 frame);
+void draw(TicoCore* core, ImVec4 frame, const std::function<float(ImVec2)>& backdrop);
+void drawLoadUndoHint(float seconds);
 std::optional<ImVec4> previewFrame(ImVec2 size);
 bool gamePointer(ImVec2 position, bool down);
 void prepareEffects(VkCommandBuffer_T* cmd, ImDrawData& frame);
+void drawGlassOverlay(const std::function<void()>& draw);
 void drawOverlay(ImDrawList& draw, ImVec2 bounds);
 std::optional<woplay_host::StateRequest> takeStateAction();
 void hud(float fps, int width, int height, bool fast);
 void input(_SDL_GameController* pad);
 bool bindingActive();
+bool settingShortcuts();
+bool memoryMarkShortcut();
+const gbastation::resources::Fonts& menuFonts();
 void touch(const SwitchFrontend::OverlayUI::TouchInput& input);
 void notify(const std::string& text);
 std::string translate(const std::string& key);
@@ -38,8 +45,10 @@ inline bool loadFonts() { return false; }
 inline bool initialize(std::function<void()>) { return false; }
 inline void visible(bool) {}
 inline void offerResume() {}
+inline void showMenuTip(std::string) {}
 inline void shaders(ShaderCallbacks) {}
-inline void draw(TicoCore*, ImVec4) {}
+inline void draw(TicoCore*, ImVec4, const std::function<float(ImVec2)>&) {}
+inline void drawLoadUndoHint(float) {}
 inline std::optional<ImVec4> previewFrame(ImVec2) { return {}; }
 inline bool gamePointer(ImVec2, bool) { return false; }
 inline void prepareEffects(VkCommandBuffer_T*, ImDrawData&) {}

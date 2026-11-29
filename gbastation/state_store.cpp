@@ -28,17 +28,17 @@ bool validId(const std::string& id) {
 
 void copyLegacy(const fs::path& source, const fs::path& target) {
     std::vector<unsigned char> data;
-    if (!TicoSafeFile::ReadAll(source.string(), data) || data.empty() ||
-        !TicoSafeFile::Write(target.string(), data.data(), data.size(), 0))
-        throw std::runtime_error("Cannot migrate save state: " + source.string());
+    if (!TicoSafeFile::ReadAll(source.u8string(), data) || data.empty() ||
+        !TicoSafeFile::Write(target.u8string(), data.data(), data.size(), 0))
+        throw std::runtime_error("Cannot migrate save state: " + source.u8string());
 }
 
 void flushFile(const fs::path& path) {
-    FILE* file = std::fopen(path.string().c_str(), "r+b");
-    if (!file) throw std::runtime_error("Cannot open save file: " + path.string());
-    const bool synced = fsync(fileno(file)) == 0;
+    FILE* file = TicoSafeFile::Open(path.u8string(), "r+b");
+    if (!file) throw std::runtime_error("Cannot open save file: " + path.u8string());
+    const bool synced = TicoSafeFile::Sync(file);
     const bool closed = std::fclose(file) == 0;
-    if (!synced || !closed) throw std::runtime_error("Cannot flush save file: " + path.string());
+    if (!synced || !closed) throw std::runtime_error("Cannot flush save file: " + path.u8string());
 }
 
 void validate(const Json& index) {
@@ -85,8 +85,14 @@ void StateStore::open(fs::path directory, const LegacyPath& legacy) {
         for (int old = 0; old < 6; ++old) {
             if (next.at("legacySlots").at(old).get<bool>()) continue;
             const auto source = legacy(old);
+#ifdef _WIN32
+            struct _stat64 info{};
+            const auto metadata = _wstat64(source.c_str(), &info);
+#else
             struct stat info{};
-            if (stat(source.string().c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) continue;
+            const auto metadata = stat(source.c_str(), &info);
+#endif
+            if (metadata != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) continue;
             const auto id = emulation::newProfileId();
             const auto snapshot = root_ / "snapshots" / id;
             created.push_back(snapshot);
@@ -96,7 +102,8 @@ void StateStore::open(fs::path directory, const LegacyPath& legacy) {
             const auto target = snapshot / "state.bin";
             copyLegacy(source, target);
             for (const auto* suffix : {".png", ".ra"}) {
-                const auto sidecar = fs::path(source.string() + suffix);
+                auto sidecar = source;
+                sidecar += suffix;
                 if (fs::is_regular_file(fs::symlink_status(sidecar)) && fs::file_size(sidecar) > 0)
                     copyLegacy(sidecar, suffix[1] == 'p' ? snapshot / "preview.png" : snapshot / "state.bin.ra");
             }
@@ -185,7 +192,7 @@ int StateStore::save(StateGroup group, int slot, const Writer& write) {
     fs::create_directories(directory);
     try {
         const auto file = directory / "state.bin";
-        if (!write(file.string())) throw std::runtime_error("Cannot write save state");
+        if (!write(file.u8string())) throw std::runtime_error("Cannot write save state");
         flushFile(file);
         flushFile(directory / "preview.png");
         if (fs::is_regular_file(directory / "state.bin.ra")) flushFile(directory / "state.bin.ra");

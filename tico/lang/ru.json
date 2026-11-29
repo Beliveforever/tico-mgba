@@ -213,5 +213,9 @@
     "settings_mgba_value_up": "Вверх",
     "settings_mgba_value_use_device_sensor_if_available": "Использовать датчик устройства",
     "settings_mgba_vibration": "Вибрация",
-    "settings_mgba_vibration_strength": "Сила вибрации"
+    "settings_mgba_vibration_strength": "Сила вибрации",
+    "settings_mgba_rewind_interval_ms": "Capture interval (ms)",
+    "settings_mgba_rewind_max_frames": "Maximum rewind frames",
+    "settings_mgba_rewind_speed": "Rewind speed",
+    "settings_mgba_value_visual": "Визуальный"
 }

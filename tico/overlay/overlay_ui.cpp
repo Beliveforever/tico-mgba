@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <ctime>
 #include <dirent.h>
+#include <filesystem>
 #include <strings.h>
 #include <sys/stat.h>
 #include <mutex>
@@ -735,22 +736,13 @@ void OpenFolderBrowser(std::string dir) {
     s_folder_dir = dir;
     s_folder_subdirs.clear();
     s_folder_drives.clear();
-    if (DIR* d = opendir(dir.c_str())) {
-        while (struct dirent* e = readdir(d)) {
-            const std::string name = e->d_name;
-            if (name.empty() || name[0] == '.') {
-                continue;
-            }
-            bool is_dir = e->d_type == DT_DIR;
-            if (e->d_type == DT_UNKNOWN) {
-                struct stat st;
-                is_dir = stat((dir + name).c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-            }
-            if (is_dir) {
-                s_folder_subdirs.push_back(name);
-            }
-        }
-        closedir(d);
+    std::error_code traversal;
+    for (std::filesystem::directory_iterator it(std::filesystem::u8path(dir), traversal), end;
+         !traversal && it != end; it.increment(traversal)) {
+        const auto name = it->path().filename().u8string();
+        if (name.empty() || name[0] == '.') continue;
+        std::error_code status;
+        if (it->is_directory(status)) s_folder_subdirs.push_back(name);
     }
     std::sort(s_folder_subdirs.begin(), s_folder_subdirs.end(),
               [](const std::string& a, const std::string& b) {
@@ -1899,7 +1891,12 @@ void RenderStatusBar(ImDrawList* dl, ImVec2 display_size, float ease) {
     std::time_t now = std::time(nullptr);
     std::tm local_tm{};
     char time_str[16] = "00:00";
-    if (localtime_r(&now, &local_tm))
+#ifdef _WIN32
+    const bool localTime = localtime_s(&local_tm, &now) == 0;
+#else
+    const bool localTime = localtime_r(&now, &local_tm) != nullptr;
+#endif
+    if (localTime)
         std::strftime(time_str, sizeof(time_str), "%H:%M", &local_tm);
 
 #ifdef __SWITCH__

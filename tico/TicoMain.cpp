@@ -6,6 +6,9 @@
 #include "../gbastation/session_host.hpp"
 #include "../gbastation/menu_host.hpp"
 #ifdef WOPLAY_HOST
+#include "../gbastation/session_data.hpp"
+#include "../gbastation/rewind_hud.hpp"
+#include "woplay/input/actions.hpp"
 #include "woplay/ui_components/binding_capture.hpp"
 #endif
 #include <clocale>
@@ -90,6 +93,9 @@ static void OpenMenu();
 static void CloseMenu();
 static bool g_waitGameInput = false;
 static bool g_woplayAutoSaved = false;
+using FrameClock = std::chrono::steady_clock;
+static FrameClock::time_point g_loadUndoUntil{}, g_loadUndoTap{};
+static bool g_loadUndoHeld = false, g_loadUndoReleased = false;
 static void StartGame(const std::string &slug, const std::string &romArg, const std::string &titleArg);
 // the title the running game was started with, for Restart
 static std::string g_titleArg;
@@ -105,11 +111,10 @@ static constexpr int kNavInitialDelayFrames = 14;
 static constexpr int kNavRepeatFrames = 6;
 
 // Fast forward (Display > Fast Forward): the hotkey, held or toggled, runs the
-// core at fast_forward_speed by emulating extra frames per presented one;
+// core at fast_forward_speed relative to its emulated frame rate;
 // "unlimited" drops vsync instead.
 static bool g_ffHotkeyHeld = false;
 static bool g_ffLatched = false;
-static float g_ffFrameBudget = 0.0f;
 static void StopFastForward();
 
 // HUD frame counter
@@ -243,6 +248,12 @@ bool InitWindow()
 {
     LOG_INFO("HOME", "Starting initialization...");
 
+#ifdef _WIN32
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+#endif
+#ifndef __SWITCH__
+    SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER |
                  SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) != 0)
     {
@@ -268,10 +279,23 @@ bool InitWindow()
         return false;
     }
 #endif
+    int x = SDL_WINDOWPOS_CENTERED, y = SDL_WINDOWPOS_CENTERED;
+    int width = TicoConfig::WINDOW_WIDTH, height = TicoConfig::WINDOW_HEIGHT;
+    Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN;
+#ifdef WOPLAY_HOST
+    if (const auto placement = woplay_host::windowPlacement()) {
+        x = placement->x;
+        y = placement->y;
+        width = placement->width;
+        height = placement->height;
+        if (placement->mode == woplay_host::emulation::LaunchWindowMode::Fullscreen)
+            flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        else if (placement->mode == woplay_host::emulation::LaunchWindowMode::Maximized)
+            flags |= SDL_WINDOW_MAXIMIZED;
+    }
+#endif
     g_window = SDL_CreateWindow(woplay_host::active() ? "WoPlay - mGBA" : "mgba",
-                                SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                TicoConfig::WINDOW_WIDTH, TicoConfig::WINDOW_HEIGHT,
-                                SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
+                                x, y, width, height, flags);
 
     if (!g_window)
     {
@@ -328,14 +352,10 @@ static size_t AudioSampleBatchCallback(const int16_t *data, size_t frames)
 }
 
 // The core's last frame, kept for the picture saved with a save state.
-static struct
-{
-    std::vector<uint8_t> data;
-    unsigned width = 0;
-    unsigned height = 0;
-    size_t pitch = 0;
-    retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;
-} g_lastFrame;
+static TicoCore::RewindImage g_lastFrame;
+#ifdef WOPLAY_HOST
+static RewindHud g_rewindHud;
+#endif
 
 static void VideoCallback(const void *data, unsigned width, unsigned height, size_t pitch,
                           retro_pixel_format format)
@@ -350,43 +370,6 @@ static void VideoCallback(const void *data, unsigned width, unsigned height, siz
         g_lastFrame.pitch = pitch;
         g_lastFrame.format = format;
     }
-}
-
-// One pixel of the last frame as RGBA.
-static void FramePixel(unsigned x, unsigned y, uint8_t *out)
-{
-    const uint8_t *row = g_lastFrame.data.data() + y * g_lastFrame.pitch;
-    switch (g_lastFrame.format)
-    {
-    case RETRO_PIXEL_FORMAT_XRGB8888:
-    {
-        uint32_t p;
-        memcpy(&p, row + x * 4, 4);
-        out[0] = (p >> 16) & 0xFF;
-        out[1] = (p >> 8) & 0xFF;
-        out[2] = p & 0xFF;
-        break;
-    }
-    case RETRO_PIXEL_FORMAT_0RGB1555:
-    {
-        uint16_t p;
-        memcpy(&p, row + x * 2, 2);
-        out[0] = ((p >> 10) & 0x1F) * 255 / 31;
-        out[1] = ((p >> 5) & 0x1F) * 255 / 31;
-        out[2] = (p & 0x1F) * 255 / 31;
-        break;
-    }
-    default: // RGB565
-    {
-        uint16_t p;
-        memcpy(&p, row + x * 2, 2);
-        out[0] = ((p >> 11) & 0x1F) * 255 / 31;
-        out[1] = ((p >> 5) & 0x3F) * 255 / 63;
-        out[2] = (p & 0x1F) * 255 / 31;
-        break;
-    }
-    }
-    out[3] = 255;
 }
 
 // Saves the last frame beside a save state, shrunk to fit 256x192 (box
@@ -411,7 +394,7 @@ static bool SaveStatePicture(const std::string &path,bool thumbnail=true)
                 for (unsigned sx = x0; sx < x1; sx++)
                 {
                     uint8_t px[4];
-                    FramePixel(sx, sy, px);
+                    g_lastFrame.pixel(sx, sy, px);
                     sum[0] += px[0];
                     sum[1] += px[1];
                     sum[2] += px[2];
@@ -563,7 +546,12 @@ void ProcessEvents()
         }
 #endif
 
-        if (event.type == SDL_QUIT)
+        if (event.type == SDL_QUIT
+#ifndef __SWITCH__
+            || (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE &&
+                g_window && event.window.windowID == SDL_GetWindowID(g_window))
+#endif
+        )
         {
             LOG_INFO("HOME", "Received SDL_QUIT event");
             g_running = false;
@@ -639,7 +627,7 @@ static std::string StatePath(int slot, bool loading = false)
 static int WriteWoPlayState(woplay_host::StateGroup group, int slot = 0)
 {
     return woplay_host::saveState(group, slot, [](const std::string& path) {
-        const auto preview = path.substr(0,path.find_last_of('/')+1) + "preview.png";
+        const auto preview = (std::filesystem::u8path(path).parent_path() / "preview.png").u8string();
         return g_core->SaveState(path) && SaveStatePicture(preview);
     });
 }
@@ -661,6 +649,7 @@ static bool AutoSaveState()
     if (!g_core || !g_core->IsGameLoaded() || g_core->IsHardcoreActive())
         return true;
     if (woplay_host::active()) {
+        if(woplay_host::option("auto_save_on_exit","enabled")=="disabled")return true;
         try {
             return WriteWoPlayState(woplay_host::StateGroup::Resume) > 0;
         } catch (const std::exception& error) {
@@ -676,6 +665,8 @@ static bool AutoSaveState()
 
 // Check the startup policy after the first game frame.
 static bool g_offerResume = false;
+static constexpr const char* menuDefaultBinding = "ZR+ZL";
+static constexpr const char* menuKeyboardBinding = "Key:F1";
 static void OpenMenu();
 
 static std::string CoreText(const std::string& key) {
@@ -687,21 +678,38 @@ static void CoreToast(const std::string& text) {
     else OverlayUI::ShowToast(text);
 }
 
+static bool LoadWoPlayState(const std::string& path)
+{
+    const bool undo=woplay_host::option("undo_load_state","enabled")!="disabled";
+    if(!g_core->LoadState(path,undo))return false;
+    g_loadUndoUntil=g_core->CanUndoLoadState()?FrameClock::now()+std::chrono::seconds(3):FrameClock::time_point{};
+    g_loadUndoTap={};
+    g_loadUndoHeld=g_loadUndoReleased=false;
+    return true;
+}
+
 static void OfferResume()
 {
     g_offerResume = false;
     // tico's General > Quick Menu Tip: shown once the game runs smoothly
-    if (!woplay_host::active()) OverlayUI::ShowQuickMenuTip();
+    if (woplay_host::active()) {
+        auto binding = woplay_host::option("menu_hotkey",menuDefaultBinding);
+#if defined(WOPLAY_HOST) && !defined(__SWITCH__)
+        if (gbastation::input_binding::includesChord(binding,menuDefaultBinding) &&
+            !gbastation::input_binding::includesChord(binding,menuKeyboardBinding))
+            binding += std::string("|")+menuKeyboardBinding;
+#endif
+        woplay_menu::showMenuTip(std::move(binding));
+    } else OverlayUI::ShowQuickMenuTip();
     const std::string mode = OverlayConfig::ResumeOnLaunch();
     if (mode == "never")
         return;
     const auto path = ResumeStatePath();
-    struct stat st;
-    if (!g_core || g_core->IsHardcoreActive() || path.empty() || stat(path.c_str(), &st) != 0)
+    if (!g_core || g_core->IsHardcoreActive() || path.empty() || !TicoSafeFile::Exists(path))
         return;
     if (mode == "always")
     {
-        if (g_core->LoadState(path))
+        if (woplay_host::active() ? LoadWoPlayState(path) : g_core->LoadState(path))
             CoreToast(CoreText("emulator_auto_loaded"));
         return;
     }
@@ -824,26 +832,18 @@ static std::vector<OverlayUI::ShaderBrowseEntry> BrowseShaders(std::string dir)
     }
 
     std::vector<Entry> dirs, files;
-    if (DIR *d = opendir(dir.c_str()))
+    std::error_code traversal;
+    for (std::filesystem::directory_iterator it(std::filesystem::u8path(dir), traversal), end;
+         !traversal && it != end; it.increment(traversal))
     {
-        while (struct dirent *e = readdir(d))
-        {
-            const std::string name = e->d_name;
-            if (name.empty() || name[0] == '.')
-                continue;
-            const std::string path = dir + name;
-            bool isDir = e->d_type == DT_DIR;
-            if (e->d_type == DT_UNKNOWN)
-            {
-                struct stat st;
-                isDir = stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-            }
-            if (isDir)
-                dirs.push_back({name + "/", path + "/", true});
-            else if (EndsWith(name, ".slangp"))
-                files.push_back({name.substr(0, name.size() - 7), path, false});
-        }
-        closedir(d);
+        const auto name = it->path().filename().u8string();
+        if (name.empty() || name[0] == '.') continue;
+        const auto path = it->path().generic_u8string();
+        std::error_code status;
+        if (it->is_directory(status))
+            dirs.push_back({name + "/", path + "/", true});
+        else if (EndsWith(name, ".slangp"))
+            files.push_back({name.substr(0, name.size() - 7), path, false});
     }
     auto byName = [](const Entry &a, const Entry &b) {
         return strcasecmp(a.label.c_str(), b.label.c_str()) < 0;
@@ -1142,7 +1142,7 @@ static void RunWoPlayState(const woplay_host::StateRequest& request)
                 CoreToast(CoreText(request.group == StateGroup::Cycle ? "没有循环存档" : "空槽位"));
                 return;
             }
-            if (!g_core->LoadState(path)) {
+            if (!LoadWoPlayState(path)) {
                 CoreToast(CoreText("读取存档失败"));
                 return;
             }
@@ -1268,9 +1268,9 @@ static void RunMenuAction()
     }
 }
 
-static void UpdateHud(float deltaTime)
+static void UpdateHud(float deltaTime, int emulatedFrames)
 {
-    g_hudFrames++;
+    g_hudFrames+=woplay_host::active()?emulatedFrames:1;
     g_hudSeconds += deltaTime;
     if (g_hudSeconds >= 0.5f)
     {
@@ -1529,7 +1529,7 @@ using InputClock=std::chrono::steady_clock;
 enum Hotkey { Menu, QuickSave, QuickLoad, Screenshot, FastForward, Rewind, RapidFire, TurboA, TurboB, HotkeyCount };
 struct HotkeyDefinition { const char* key; const char* fallback; const char* keyboard; };
 constexpr HotkeyDefinition hotkeyDefinitions[]={
-    {"menu_hotkey","ZR+ZL","Key:F1"}, {"quick_save_hotkey","ZR+A","Key:F5"},
+    {"menu_hotkey",menuDefaultBinding,menuKeyboardBinding}, {"quick_save_hotkey","ZR+A","Key:F5"},
     {"quick_load_hotkey","ZR+B","Key:F8"}, {"screenshot_hotkey","None",nullptr},
     {"fast_forward_hotkey","StickL",nullptr}, {"rewind_hotkey","StickR",nullptr},
     {"rapid_fire_hotkey","None",nullptr}, {"turbo_a_hotkey","None",nullptr}, {"turbo_b_hotkey","None",nullptr}
@@ -1543,7 +1543,7 @@ struct HotkeyInput {
 std::array<bool,HotkeyCount> hotkeyHeld{};
 std::array<std::string,HotkeyCount> lastHotkeyBindings{};
 bool rewindLatched=false,rapidLatched=false,rewinding=false,rewindAvailable=false,rapidEnabled=false;
-InputClock::time_point nextRewindStep{},nextRewindRecord{};
+InputClock::time_point nextRewindStep{};
 std::chrono::milliseconds rapidInterval{200};
 constexpr std::array rapidActions{RETRO_DEVICE_ID_JOYPAD_A,RETRO_DEVICE_ID_JOYPAD_B,
     RETRO_DEVICE_ID_JOYPAD_L,RETRO_DEVICE_ID_JOYPAD_R};
@@ -1612,6 +1612,37 @@ bool UpdateWoPlayHotkeys(uint32_t held,uint32_t& consumed,std::vector<std::strin
             samples[i]=ReadHotkey(def.keyboard,held);
         if(i==Rewind)rewindAvailable=binding!="None"&&!binding.empty();
     }
+    if(g_core&&g_core->CanUndoLoadState()){
+        const auto now=FrameClock::now();
+        if(now>=g_loadUndoUntil||g_core->IsHardcoreActive()||
+           woplay_host::option("undo_load_state","enabled")=="disabled"){
+            g_core->DiscardLoadUndo();
+        }else{
+            const auto zl=SwitchBitFor("ZL");
+            const bool pad=(held&zl)!=0;
+            const bool keyboard=
+#ifdef __SWITCH__
+                false;
+#else
+                gbastation::ui::keyboardBindingDown("Key:F9");
+#endif
+            const bool down=pad||keyboard;
+            if(!down)g_loadUndoReleased=true;
+            if(down&&!g_loadUndoHeld&&g_loadUndoReleased&&!inMenu&&!g_rewindHud.active()&&
+               !(pad&&(consumed&zl))){
+                if(g_loadUndoTap!=FrameClock::time_point{}&&now-g_loadUndoTap<=std::chrono::milliseconds(420)){
+                    g_core->ClearInputs();
+                    const bool undone=g_core->UndoLoadState();
+                    CoreToast(CoreText(undone?"已取消读档":"取消读档失败"));
+                    g_waitGameInput=true;
+                    return false;
+                }
+                g_loadUndoTap=now;
+            }
+            g_loadUndoHeld=down;
+            if(!inMenu)consumed|=held&zl;
+        }
+    }
     std::stable_sort(priority.begin(),priority.end(),[&](int a,int b){return samples[a].buttons>samples[b].buttons;});
     std::array<bool,HotkeyCount> down{},pressed{};
     for(const int i:priority){
@@ -1629,7 +1660,18 @@ bool UpdateWoPlayHotkeys(uint32_t held,uint32_t& consumed,std::vector<std::strin
         pressed[i]=down[i]&&!hotkeyHeld[i];
         hotkeyHeld[i]=samples[i].down;
     }
-    if(pressed[Menu]&&g_core&&!woplay_menu::bindingActive()){
+    if(g_rewindHud.active()){
+        FeedMenuTouch();
+        return false;
+    }
+    const auto& menuInput=samples[Menu];
+    const bool scopeShortcut=woplay_menu::settingShortcuts()&&menuInput.buttons==1&&
+        (menuInput.pad==SwitchBitFor("Y")||menuInput.pad==SwitchBitFor("Minus")||
+         (!menuInput.keys.empty()&&(menuInput.keys.front()=="Key:Y"||menuInput.keys.front()=="Key:Minus"||
+                                    menuInput.keys.front()=="Key:KeypadSubtract")));
+    const bool markShortcut=woplay_menu::memoryMarkShortcut()&&menuInput.buttons==1&&
+        (menuInput.pad==SwitchBitFor("X")||(!menuInput.keys.empty()&&menuInput.keys.front()=="Key:X"));
+    if(pressed[Menu]&&g_core&&!scopeShortcut&&!markShortcut&&!woplay_menu::bindingActive()){
         if(g_menuOpen)CloseMenu();
         else OpenMenu();
     }
@@ -1665,14 +1707,27 @@ bool UpdateWoPlayHotkeys(uint32_t held,uint32_t& consumed,std::vector<std::strin
     };
     const bool canRewind=rewindAvailable&&!g_core->IsHardcoreActive();
     if(!canRewind){rewindLatched=false;g_core->ClearRewind();}
-    const bool backward=canRewind&&active(Rewind,"rewind_mode",rewindLatched);
+    const bool visual=woplay_host::rewindSettings().visual;
+    if(canRewind&&visual&&pressed[Rewind]){
+        if(g_core->RewindCount()==0)CoreToast(CoreText("还没有可用的倒带记录"));
+        else {
+            StopFastForward();
+            g_audio.Flush();
+            TicoCore::StopRumble();
+            g_core->ClearInputs();
+            woplay_host::pause();
+            g_rewindHud.open(g_core->RewindCount(),lastHotkeyBindings[Rewind]);
+            LOG_INFO("REWIND","Preview opened with %zu snapshots",g_core->RewindCount());
+            return false;
+        }
+    }
+    const bool backward=canRewind&&!visual&&active(Rewind,"rewind_mode",rewindLatched);
     if(backward!=rewinding){
         g_audio.Flush();
-        nextRewindStep=nextRewindRecord={};
+        nextRewindStep={};
     }
     rewinding=backward;
     const bool fast=active(FastForward,"fast_forward_mode",g_ffLatched)&&!rewinding;
-    if(!fast)g_ffFrameBudget=0;
     g_audio.SetFastForward(fast);
     rapidEnabled=active(RapidFire,"rapid_fire_mode",rapidLatched);
     const auto speed=woplay_host::option("rapid_fire_rate","5");
@@ -1719,7 +1774,6 @@ static uint32_t UpdateFastForward(SDL_GameController *pad)
     }
     g_ffHotkeyHeld = down;
     if (!active)
-        g_ffFrameBudget = 0.0f;
     g_audio.SetFastForward(active);
     return button;
 }
@@ -1727,49 +1781,44 @@ static uint32_t UpdateFastForward(SDL_GameController *pad)
 static void StopFastForward()
 {
     g_ffLatched = false;
-    g_ffFrameBudget = 0.0f;
     g_audio.SetFastForward(false);
 }
 
-// Core frames to run before the next present.
-static int FramesThisRefresh()
+static double g_pacedFps = 0.0;
+static double g_frameAccum = 0.0;
+static FrameClock::time_point g_lastFrameTick{};
+
+static void ResetFramePacing()
 {
-    if (!g_audio.IsFastForwarding())
-        return 1;
-    const std::string speed = OverlayConfig::GetConfigValue("fast_forward_speed", "200");
-    if (speed == "unlimited")
-        return 1; // vsync is off instead
-    float rate = std::max(1.0f, std::atoi(speed.c_str()) / 100.0f);
-    g_ffFrameBudget += rate;
-    const int frames = static_cast<int>(g_ffFrameBudget);
-    g_ffFrameBudget -= frames;
-    return std::max(1, frames);
+    g_frameAccum = 0.0;
+    g_lastFrameTick = {};
 }
 
-// The display refreshes at 60 Hz and vsync paces the loop, so the core's own
-// frame rate has to be mapped onto that. Content near 60 Hz (NTSC, 60.10 fps)
-// runs one core frame per vsync, with audio stretched to absorb the small
-// difference. Anything else (PAL, 50.007 fps) is paced by an accumulator so it
-// runs at real speed instead of 60/50 = 120%.
-static constexpr double DISPLAY_HZ = 60.0;
-static double g_pacedFps = 0.0;
-static double g_frameStep = 1.0;
-static double g_frameAccum = 0.0;
-
-static void UpdateFramePacing()
+static int FramesToEmulate()
 {
-    double fps = g_core->GetFPS();
-    if (fps <= 0.0 || fps == g_pacedFps)
-        return;
-
-    g_pacedFps = fps;
-    double effectiveFps = std::fabs(fps - DISPLAY_HZ) < 1.0 ? DISPLAY_HZ : fps;
-    g_frameStep = effectiveFps / DISPLAY_HZ;
-    g_frameAccum = 0.0;
-
-    g_audio.SetCoreSampleRate(g_core->GetSampleRate() * (effectiveFps / fps));
-    LOG_INFO("AUDIO", "Core %.3f fps, %.0f Hz: running %.3f core frames per vsync",
-             fps, g_core->GetSampleRate(), g_frameStep);
+    const auto fps=g_core->GetFPS();
+    if(fps<=0)return 0;
+    if(fps!=g_pacedFps){
+        g_pacedFps=fps;
+        ResetFramePacing();
+        g_audio.SetCoreSampleRate(g_core->GetSampleRate());
+        LOG_INFO("AUDIO","Core clock %.3f fps, %.0f Hz",fps,g_core->GetSampleRate());
+    }
+    const auto now=FrameClock::now();
+    const auto speed=g_audio.IsFastForwarding()?OverlayConfig::GetConfigValue("fast_forward_speed","200"):"100";
+    if(speed=="unlimited"){
+        g_lastFrameTick=now;
+        g_frameAccum=0;
+        return 1;
+    }
+    const auto elapsed=g_lastFrameTick==FrameClock::time_point{}?1.0/fps:
+        std::min(.05,std::chrono::duration<double>(now-g_lastFrameTick).count());
+    g_lastFrameTick=now;
+    const auto factor=std::max(1.0,std::atoi(speed.c_str())/100.0);
+    g_frameAccum=std::min(16.0,g_frameAccum+elapsed*fps*factor);
+    const auto frames=static_cast<int>(g_frameAccum);
+    g_frameAccum-=frames;
+    return frames;
 }
 
 static bool FastForwardUncapped()
@@ -1894,22 +1943,16 @@ static std::map<std::string, std::string> g_librarySlugs;
 
 static void ScanRomFolder(const std::string &dir, int depth, std::vector<std::string> &out)
 {
-    DIR *d = opendir(dir.c_str());
-    if (!d)
-        return;
-    while (struct dirent *e = readdir(d))
+    std::error_code traversal;
+    for (std::filesystem::directory_iterator it(std::filesystem::u8path(dir), traversal), end;
+         !traversal && it != end; it.increment(traversal))
     {
-        const std::string name = e->d_name;
+        const auto name = it->path().filename().u8string();
         if (name.empty() || name[0] == '.')
             continue;
-        const std::string path = (dir.back() == '/' ? dir : dir + "/") + name;
-        bool isDir = e->d_type == DT_DIR;
-        if (e->d_type == DT_UNKNOWN)
-        {
-            struct stat st;
-            isDir = stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-        }
-        if (isDir)
+        const auto path = it->path().generic_u8string();
+        std::error_code status;
+        if (it->is_directory(status))
         {
             if (depth > 0)
                 ScanRomFolder(path, depth - 1, out);
@@ -1920,7 +1963,6 @@ static void ScanRomFolder(const std::string &dir, int depth, std::vector<std::st
             if (ext == known)
                 out.push_back(path);
     }
-    closedir(d);
 }
 
 static std::vector<OverlayUI::LibraryEntry> ListLibrary()
@@ -2042,7 +2084,8 @@ static void StartGame(const std::string &slug, const std::string &romArg, const 
         return;
     }
     if (woplay_host::active()) woplay_host::beginGame();
-    g_pacedFps = 0.0; // UpdateFramePacing sets the audio rate for this game
+    g_pacedFps = 0.0;
+    ResetFramePacing();
     g_offerResume = true;
     if (g_core->ConsumeCheatsRecovered())
         OverlayUI::ShowToast(SwitchFrontend::OverlayTranslation::tr("emulator_cheats_recovered"),
@@ -2206,24 +2249,38 @@ void Render()
     ImGui::GetIO().DisplaySize = ImVec2((float)logW, (float)logH);
     ImGui::GetIO().DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
 #endif
-    if (woplay_host::active() && g_menuOpen) {
+    bool rewindVisible = false;
+#ifdef WOPLAY_HOST
+    rewindVisible = g_rewindHud.active();
+#endif
+    if (woplay_host::active() && (g_menuOpen || rewindVisible)) {
         const auto pad = std::find_if(std::begin(g_controllers),std::end(g_controllers),
                                       [](const auto* controller) { return controller != nullptr; });
         woplay_menu::input(pad == std::end(g_controllers) ? nullptr : *pad);
     }
+#ifdef WOPLAY_HOST
+    if(woplay_host::active())gbastation::input::reserveGamepadX();
+#endif
     ImGui::NewFrame();
 
     int w, h;
     GetDisplayResolution(w, h);
     ImVec2 displaySize((float)w, (float)h);
+    int emulatedFrames=0;
 
 #ifdef WOPLAY_HOST
-    if(g_core&&!g_menuOpen&&woplay_host::active()&&rewinding){
-        g_frameAccum=0;
+    if(g_core&&rewindVisible) {
+        ResetFramePacing();
+        g_core->Idle();
+    } else if(g_core&&!g_menuOpen&&woplay_host::active()&&rewinding){
+        ResetFramePacing();
         const auto now=InputClock::now();
         if(now>=nextRewindStep){
             g_core->RewindStep();
-            nextRewindStep=now+std::chrono::milliseconds(85);
+            const auto prefs=woplay_host::rewindSettings();
+            const auto count=g_core->RewindCount();
+            const double seconds=count?g_core->RewindSeconds(count-1):prefs.intervalMs*.001;
+            nextRewindStep=now+std::chrono::milliseconds(std::max(12,int(1000*seconds/prefs.speed)));
         }
     }
     else
@@ -2232,20 +2289,18 @@ void Render()
     {
         if (frameCount <= 3)
             LOG_DEBUG("RENDER", "Frame %d: Calling RunFrame", frameCount);
-        UpdateFramePacing();
-        g_frameAccum += g_frameStep * FramesThisRefresh();
-        while (g_frameAccum >= 1.0)
+        emulatedFrames=FramesToEmulate();
+        for(int frames=emulatedFrames;frames>0;--frames)
         {
-            g_frameAccum -= 1.0;
 #ifdef WOPLAY_HOST
             if(woplay_host::active())ApplyRapidFire();
 #endif
             g_core->RunFrame();
         }
 #ifdef WOPLAY_HOST
-        if(woplay_host::active()&&rewindAvailable&&InputClock::now()>=nextRewindRecord){
-            g_core->RecordRewind();
-            nextRewindRecord=InputClock::now()+std::chrono::milliseconds(200);
+        if(woplay_host::active()&&rewindAvailable){
+            const auto prefs=woplay_host::rewindSettings();
+            g_core->RecordRewind(g_lastFrame,prefs.intervalMs,prefs.maximum);
         }
 #endif
         if (g_offerResume)
@@ -2253,18 +2308,61 @@ void Render()
     }
     else if (g_core)
     {
+        ResetFramePacing();
         // paused in the menu: keep the RetroAchievements session alive
         g_core->Idle();
     }
 
     ApplyShaderPreset();
     const auto gameFrame = DrawGame(cmd, ImGui::GetBackgroundDrawList(), displaySize);
-    UpdateHud(ImGui::GetIO().DeltaTime);
-    if (woplay_host::active())
-        woplay_menu::draw(g_core.get(),gameFrame);
+    if(!rewindVisible)UpdateHud(ImGui::GetIO().DeltaTime,emulatedFrames);
+    if (woplay_host::active()) {
+        woplay_menu::draw(g_core.get(),gameFrame,[gameFrame](ImVec2 point) {
+            if(g_lastFrame.data.empty()||!g_lastFrame.width||!g_lastFrame.height||gameFrame.z<=0||gameFrame.w<=0)
+                return 0.F;
+            const auto u=(point.x-gameFrame.x)/gameFrame.z,v=(point.y-gameFrame.y)/gameFrame.w;
+            if(u<0||v<0||u>=1||v>=1)return 0.F;
+            std::uint8_t color[4];
+            g_lastFrame.pixel(std::min(g_lastFrame.width-1,unsigned(u*g_lastFrame.width)),
+                              std::min(g_lastFrame.height-1,unsigned(v*g_lastFrame.height)),color);
+            static const auto linear=[]{
+                std::array<float,256> table{};
+                for(unsigned i=0;i<table.size();++i){
+                    const auto code=i/255.F;
+                    table[i]=code<=.04045F?code/12.92F:std::pow((code+.055F)/1.055F,2.4F);
+                }
+                return table;
+            }();
+            return .2126F*linear[color[0]]+.7152F*linear[color[1]]+.0722F*linear[color[2]];
+        });
+        if(g_core&&g_core->CanUndoLoadState()&&!g_menuOpen&&!rewindVisible)
+            woplay_menu::drawLoadUndoHint(std::chrono::duration<float>(g_loadUndoUntil-FrameClock::now()).count());
+    }
     else {
         ImGuiOverlay::Draw(g_core.get(), displaySize.x, displaySize.y, ImGui::GetIO().DeltaTime);
     }
+
+#ifdef WOPLAY_HOST
+    if(rewindVisible){
+        auto decision=RewindHud::Result::Cancel;
+        if(g_core)woplay_menu::drawGlassOverlay([&]{
+            decision=g_rewindHud.draw(*g_core,g_lastFrame,woplay_menu::menuFonts(),displaySize,cmd,
+                                     woplay_host::rewindSettings().speed);
+        });
+        if(decision!=RewindHud::Result::None){
+            if(decision==RewindHud::Result::Accept&&g_core&&g_rewindHud.selected()<g_core->RewindCount()){
+                const auto selected=g_rewindHud.selected();
+                const auto seconds=g_core->RewindSeconds(selected);
+                if(g_core->RestoreRewind(selected)) LOG_INFO("REWIND","Restored %.2f seconds",seconds);
+                else CoreToast(CoreText("无法恢复所选的倒带记录"));
+            } else LOG_INFO("REWIND","Preview closed without changing game state");
+            g_rewindHud.close();
+            g_audio.Flush();
+            g_waitGameInput=true;
+            woplay_menu::input(nullptr);
+        }
+    }
+#endif
 
     if (g_core && g_core->GetOSDFrames() > 0)
     {
@@ -2496,9 +2594,7 @@ int main(int argc, char *argv[])
         ShowLibrary();
     }
 
-    // Frame pacing is handled entirely by vsync (FIFO presentation). Audio is
-    // non-blocking, so presentation is the only governor. While fast-forwarding
-    // the swapchain switches to an uncapped present mode.
+    // Vsync limits presentation. The core uses its own clock across refresh rates.
     bool lastFastForward = false;
 
     while (g_running)
@@ -2521,12 +2617,21 @@ int main(int argc, char *argv[])
 
         ProcessEvents();
         HandleInput();
-        Render();
+        if(g_running)Render();
     }
 
     LOG_INFO("HOME", "Starting cleanup...");
-    if (!g_woplayAutoSaved) AutoSaveState();
+    if (!g_woplayAutoSaved) {
+        const bool hostedGame = woplay_host::active() && g_core && g_core->IsGameLoaded();
+        const bool saved = !hostedGame || g_core->SavePersistent();
+        const bool resumeSaved = AutoSaveState();
+        if (hostedGame && (!saved || !resumeSaved) && woplayError.empty())
+            woplayError = "Could not save game data on exit";
+    }
     TicoVulkan::WaitIdle();
+#ifdef WOPLAY_HOST
+    g_rewindHud.close();
+#endif
     if (woplay_host::active()) woplay_menu::shutdown();
     OverlayUI::SetSlotOccupiedCallback(nullptr);
     OverlayUI::SetSlotPreviewCallback(nullptr);

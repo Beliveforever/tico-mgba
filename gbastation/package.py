@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package mGBA builds for macOS, Switch, or both as a WoPlay module ZIP."""
+"""Package mGBA builds for Windows x64, macOS, or Switch as a WoPlay module ZIP."""
 import argparse
 import json
 from pathlib import Path
@@ -46,13 +46,15 @@ def bundle_macos(module, build):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--windows", type=Path)
     parser.add_argument("--macos", type=Path)
     parser.add_argument("--switch", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    builds = {platform: build for platform, build in (("macos", args.macos), ("switch", args.switch)) if build}
+    builds = {platform: build for platform in ("windows", "macos", "switch")
+              if (build := getattr(args, platform))}
     if not builds:
-        parser.error("provide --macos or --switch")
+        parser.error("provide --windows, --macos, or --switch")
     destination = args.output.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="woplay-mgba-", dir=destination.parent) as staging:
@@ -62,17 +64,24 @@ def main():
             subprocess.run(["cmake", "--install", build.resolve(), "--prefix", module], check=True)
         manifest = module / "module.json"
         descriptor = json.loads(manifest.read_text(encoding="utf-8"))
+        executables = {platform: entry for platform, entry in descriptor["executables"].items()
+                       if platform in builds}
+        for platform, entry in executables.items():
+            if not (module / entry).is_file():
+                raise RuntimeError(f"{platform} build did not install {entry}")
         if args.macos:
-            if not (module / descriptor["executables"]["macos"]).is_file():
-                raise RuntimeError("macOS build did not install the mGBA executable")
             bundle_macos(module, args.macos)
         if args.switch and not (module / descriptor["nro"]).is_file():
             raise RuntimeError("Switch build did not install the mGBA NRO")
+        if not args.switch:
+            descriptor.pop("nro")
+        if executables:
+            descriptor["executables"] = executables
+        else:
+            descriptor.pop("executables")
         if len(builds) == 1:
-            platform = next(iter(builds))
-            descriptor["packagePlatform"] = platform
-            descriptor.pop("nro" if platform == "macos" else "executables")
-            manifest.write_text(json.dumps(descriptor, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            descriptor["packagePlatform"] = next(iter(builds))
+        manifest.write_text(json.dumps(descriptor, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         shutil.copy2(Path(__file__).resolve().parents[1] / "LICENSE", module / "LICENSE-mGBA.txt")
         archive = root / destination.name
         with ZipFile(archive, "w", ZIP_DEFLATED) as result:

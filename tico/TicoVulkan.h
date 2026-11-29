@@ -127,7 +127,8 @@ void DestroyBuffer(Buffer &buf);
 void DeferDestroyBuffer(Buffer &buf);
 
 /// RGBA8 texture for the overlay (icons, badges, avatar). 0 on failure.
-ImTextureID CreateTextureRGBA(const unsigned char *rgba, int width, int height);
+ImTextureID CreateTextureRGBA(const unsigned char *rgba, int width, int height,
+                              VkCommandBuffer frame = VK_NULL_HANDLE);
 void DestroyTexture(ImTextureID tex);
 
 /// Expose an image the caller owns to ImGui. It must be in
