@@ -22,7 +22,7 @@ fs::path root, dataRoot, profileDirectory, moduleDirectory;
 std::optional<emulation::Session> launch;
 emulation::Module core;
 emulation::GameStoragePaths storage;
-std::string profile, uuid, system, romPath, gameTitle, iconPath, avatarPath;
+std::string profile, uuid, system, romPath, gameTitle, iconPath, backgroundPath, avatarPath;
 std::optional<StateStore> states;
 std::string stateError;
 Json coreOptions, gameOptions, gameOverrides, themeSnapshot;
@@ -141,6 +141,7 @@ bool initialize(int argc, char**) {
         romPath = fs::u8path(host.at("rom").get<std::string>()).generic_u8string();
         gameTitle = host.at("title");
         iconPath = host.value("icon", std::string{});
+        backgroundPath = host.value("background", std::string{});
         const auto romFile = fs::u8path(romPath);
         if (!fs::is_regular_file(romFile) || !emulation::supports(core, system, romPath))
             throw std::runtime_error("WoPlay ROM is missing or unsupported");
@@ -239,6 +240,7 @@ void deleteState(StateGroup group, int slot) { stateStore().erase(group, slot); 
 void expandStates(StateGroup group) { stateStore().expand(group); }
 void renameState(StateGroup group,int slot,const std::string& name) { stateStore().rename(group,slot,name); }
 std::string gameIcon() { return iconPath; }
+std::string gameBackground() { return backgroundPath; }
 std::string playerAvatar() { return avatarPath; }
 std::uint64_t sessionSeconds() { return static_cast<std::uint64_t>(sessionElapsed); }
 

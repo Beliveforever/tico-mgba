@@ -6,6 +6,7 @@
 namespace woplay_host {
 const StateStore& savedStates();
 std::string gameIcon();
+std::string gameBackground();
 std::string playerAvatar();
 namespace emulation = gbastation::emulation;
 std::optional<emulation::LaunchWindow> windowPlacement();

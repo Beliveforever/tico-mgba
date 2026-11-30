@@ -7,10 +7,13 @@
 #include "TicoUtils.h"
 #include "TicoVulkan.h"
 #include "woplay/menus/core_menu.hpp"
+#include "woplay/common/thread_role.hpp"
 #include "woplay/ui_components/opacity.hpp"
 #include "woplay/ui_components/text_color_policy.hpp"
 #include <algorithm>
 #include <ctime>
+#include <chrono>
+#include <future>
 #include <map>
 #include <sstream>
 #include <sys/stat.h>
@@ -66,7 +69,9 @@ private:
 
 VulkanTextures textures;
 resources::Fonts fonts;
-rendering::TextureHandle focusGradient, gameIcon, playerAvatar, overlayTexture;
+rendering::TextureHandle focusGradient, gameIcon, playerAvatar, overlayTexture, pauseBackgroundTexture;
+std::future<resources::Image> pauseBackgroundDecode;
+ui::ImageRegion pauseBackground;
 std::string overlayFile;
 std::optional<woplay_host::StateRequest> pendingState;
 using woplay_host::StateGroup;
@@ -183,6 +188,10 @@ std::string translate(const std::string& key) {
     }
     if (chinese) return key;
     static const std::map<std::string,std::string> common{
+        {"返回游戏并继续游玩","Resume this game"}, {"保存当前进度","Save current progress"},
+        {"读取存档进度","Load a save state"}, {"修改游戏数据","Modify game data"},
+        {"显示与渲染设置","Display and rendering"}, {"控制器映射","Controller mapping"},
+        {"模拟器配置","Emulator configuration"},
         {"暂停菜单","Pause menu"}, {"继续游戏","Resume"}, {"即时存档","Save states"}, {"按键设置","Controls"},
         {"游戏操作","Game actions"}, {"画面与系统","Display and system"}, {"游戏","Game"},
         {"返回游戏","Resume"}, {"关闭暂停菜单，继续当前游戏。","Close the pause menu and resume the game."},
@@ -319,6 +328,13 @@ bool initialize(std::function<void()> settingsChanged) {
         const resources::Assets assets((module.root/"ui/assets").string());
         focusGradient = upload(assets.loadImage("frontend/focus_ring_gradient.png"));
         gameIcon = picture(woplay_host::gameIcon());
+        if (const auto path=woplay_host::gameBackground(); !path.empty()) {
+            pauseBackgroundDecode=std::async(std::launch::async,[path]{
+                common::setThreadRole("pause-background");
+                std::string error;
+                return resources::loadImageFile(path,error);
+            });
+        }
         playerAvatar = picture(woplay_host::playerAvatar());
         if (!playerAvatar.value) playerAvatar = upload(assets.loadImage("frontend/avatar-default.webp"));
         menus::CoreActions actions;
@@ -522,6 +538,16 @@ void shaders(ShaderCallbacks callbacks) { shader = std::move(callbacks); }
 void draw(TicoCore* core, ImVec4 frame, const std::function<float(ImVec2)>& backdrop) {
     if (!menu) return;
     running = core;
+    if(pauseBackgroundDecode.valid()&&pauseBackgroundDecode.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+        try {
+            const auto image=pauseBackgroundDecode.get();
+            pauseBackgroundTexture=upload(image);
+            if(pauseBackgroundTexture)
+                pauseBackground={textures.textureRef(pauseBackgroundTexture),{0,0},{1,1},{float(image.width),float(image.height)}};
+        } catch(const std::exception& error) {
+            std::fprintf(stderr,"WoPlay pause background: %s\n",error.what());
+        }
+    }
     if (effects) effects->beginFrame();
     ui::ScopedUiStyle config(style);
     ui::ScopedEffects material(effects.get());
@@ -530,7 +556,8 @@ void draw(TicoCore* core, ImVec4 frame, const std::function<float(ImVec2)>& back
     if(automaticText)readableText.setBackdrop(backdrop);
     const ui::ScopedTextColorPolicy textPolicy(automaticText?&readableText:nullptr);
     menu->draw({woplay_host::title(),{textures.textureRef(gameIcon)},{textures.textureRef(playerAvatar)},
-                woplay_host::sessionSeconds(),{{frame.x,frame.y},{frame.x+frame.z,frame.y+frame.w}}});
+                woplay_host::sessionSeconds(),{{frame.x,frame.y},{frame.x+frame.z,frame.y+frame.w}},
+                woplay_host::platform(),pauseBackground});
 }
 
 void drawLoadUndoHint(float seconds) {
@@ -687,6 +714,9 @@ void notify(const std::string& text) { if (menu) menu->notify(text); }
 Action takeAction() { return std::exchange(pending, Action::None); }
 void shutdown() {
     menu.reset();
+    if(pauseBackgroundDecode.valid())pauseBackgroundDecode={};
+    pauseBackground={};
+    textures.destroyTexture(pauseBackgroundTexture);
     effects.reset();
     textures.shutdown();
     shader = {};
