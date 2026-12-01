@@ -75,6 +75,10 @@ size_t __nx_heap_size = 0;
 //==============================================================================
 
 static SDL_Window *g_window = nullptr;
+#ifdef __ANDROID__
+static void HandleAndroidInput(const SDL_Event& event);
+static void DrawAndroidControls(ImDrawList& draw, ImVec2 displaySize);
+#endif
 static std::unique_ptr<TicoShaderChain> g_chain;
 static std::string g_activePreset = "\x01"; // forces the first load
 
@@ -282,6 +286,9 @@ bool InitWindow()
     int x = SDL_WINDOWPOS_CENTERED, y = SDL_WINDOWPOS_CENTERED;
     int width = TicoConfig::WINDOW_WIDTH, height = TicoConfig::WINDOW_HEIGHT;
     Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN;
+#ifdef __ANDROID__
+    flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#endif
 #ifdef WOPLAY_HOST
     if (const auto placement = woplay_host::windowPlacement()) {
         x = placement->x;
@@ -521,6 +528,9 @@ void ProcessEvents()
     SDL_Event event;
     while (SDL_PollEvent(&event))
     {
+#ifdef __ANDROID__
+        HandleAndroidInput(event);
+#endif
 #ifndef __SWITCH__
         bool framingInput = false;
         if (woplay_host::active()) {
@@ -1392,6 +1402,9 @@ static ImVec4 DrawGame(VkCommandBuffer cmd, ImDrawList *dl, ImVec2 displaySize)
     if (tex != ImTextureID_Invalid)
         dl->AddImage(tex, ImVec2(rect.x, rect.y), ImVec2(rect.x + rect.z, rect.y + rect.w));
     if (woplay_host::active()) woplay_menu::drawOverlay(*dl,displaySize);
+#ifdef __ANDROID__
+    if (woplay_host::active() && !g_menuOpen && !g_rewindHud.active()) DrawAndroidControls(*dl, displaySize);
+#endif
     return rect;
 }
 
@@ -1406,6 +1419,99 @@ static constexpr uint32_t SwitchBit(SwitchButton button)
 {
     return 1u << static_cast<unsigned>(button);
 }
+
+#ifdef __ANDROID__
+namespace {
+struct TouchControl {
+    float x;
+    float y;
+    uint32_t mask;
+    const char* label;
+};
+
+constexpr TouchControl touchControls[] = {
+    {.12f, .70f, SwitchBit(SwitchButton::Up), "^"},
+    {.12f, .87f, SwitchBit(SwitchButton::Down), "v"},
+    {.073f, .785f, SwitchBit(SwitchButton::Left), "<"},
+    {.167f, .785f, SwitchBit(SwitchButton::Right), ">"},
+    {.84f, .83f, SwitchBit(SwitchButton::B), "B"},
+    {.925f, .74f, SwitchBit(SwitchButton::A), "A"},
+    {.10f, .12f, SwitchBit(SwitchButton::L), "L"},
+    {.90f, .12f, SwitchBit(SwitchButton::R), "R"},
+    {.44f, .925f, SwitchBit(SwitchButton::Minus), "SEL"},
+    {.56f, .925f, SwitchBit(SwitchButton::Plus), "START"},
+    {.50f, .075f, 0, "II"},
+};
+
+std::map<SDL_FingerID, uint32_t> androidFingers;
+
+uint32_t AndroidButtonsHeld() {
+    uint32_t mask = 0;
+    for (const auto& finger : androidFingers) mask |= finger.second;
+    return mask;
+}
+
+float TouchRadius(ImVec2 size) {
+    return std::min(size.x, size.y) * .042f;
+}
+}
+
+static void HandleAndroidInput(const SDL_Event& event) {
+    if (!woplay_host::active() || !g_core) return;
+    if (event.type == SDL_APP_WILLENTERBACKGROUND ||
+        (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST))
+        androidFingers.clear();
+    if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) && event.key.keysym.scancode == SDL_SCANCODE_AC_BACK) {
+        if (!g_menuOpen && event.type == SDL_KEYDOWN && !event.key.repeat) {
+            androidFingers.clear();
+            OpenMenu();
+        } else if (event.type == SDL_KEYUP) {
+            ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+        } else if (!event.key.repeat) {
+            ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+        }
+        return;
+    }
+    if (event.type == SDL_FINGERUP) {
+        androidFingers.erase(event.tfinger.fingerId);
+        return;
+    }
+    if (g_menuOpen || g_rewindHud.active() ||
+        (event.type != SDL_FINGERDOWN && event.type != SDL_FINGERMOTION)) return;
+    int width = 0, height = 0;
+    SDL_GetWindowSize(g_window, &width, &height);
+    const float radius = TouchRadius({float(width), float(height)});
+    auto& mask = androidFingers[event.tfinger.fingerId];
+    mask = 0;
+    for (const auto& control : touchControls) {
+        const float dx = (event.tfinger.x - control.x) * width;
+        const float dy = (event.tfinger.y - control.y) * height;
+        if (dx * dx + dy * dy > radius * radius) continue;
+        if (control.mask) mask |= control.mask;
+        else if (event.type == SDL_FINGERDOWN) {
+            androidFingers.clear();
+            OpenMenu();
+            return;
+        }
+    }
+}
+
+static void DrawAndroidControls(ImDrawList& draw, ImVec2 size) {
+    const float radius = TouchRadius(size);
+    const auto held = AndroidButtonsHeld();
+    auto* font = ImGui::GetFont();
+    for (const auto& control : touchControls) {
+        const ImVec2 center{control.x * size.x, control.y * size.y};
+        const auto fill = (held & control.mask) ? IM_COL32(66, 126, 207, 211) : IM_COL32(16, 23, 40, 120);
+        draw.AddCircleFilled(center, radius, fill);
+        draw.AddCircle(center, radius, IM_COL32(234, 242, 255, 130), 0, std::max(1.0f, radius * .035f));
+        const float textSize = radius * .53f;
+        const auto text = font->CalcTextSizeA(textSize, size.x, 0, control.label);
+        draw.AddText(font, textSize, {center.x - text.x * .5f, center.y - text.y * .5f},
+                     IM_COL32(244, 248, 255, 230), control.label);
+    }
+}
+#endif
 
 static uint32_t SwitchBitFor(std::string_view name)
 {
@@ -2189,6 +2295,9 @@ void HandleInput()
             SDL_GameController *controller=p<numControllers?controllers[p]:nullptr;
             if(!controller&&p>0)continue;
             uint32_t held=controller?SwitchButtonsHeld(controller):0;
+#ifdef __ANDROID__
+            if (p == 0) held |= AndroidButtonsHeld();
+#endif
             if (analogDpad && controller)
             {
                 const auto directions=p==0?held&~ffButton:held;
@@ -2408,6 +2517,13 @@ void Render()
 
 int main(int argc, char *argv[])
 {
+#ifdef __ANDROID__
+    const char* storage = SDL_AndroidGetInternalStoragePath();
+    if (!storage || setenv("WOPLAY_DATA_ROOT", (std::string(storage) + "/WoPlay").c_str(), 1) != 0)
+        return 2;
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
     std::setlocale(LC_ALL, "");
 #ifdef WOPLAY_HOST
     try {

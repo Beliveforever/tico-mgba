@@ -290,7 +290,7 @@ std::string translate(const std::string& key) {
 }
 
 bool loadFonts() {
-    return resources::Assets(woplay_host::directory("module")+"/ui/assets").loadFonts(fonts);
+    return resources::Assets(woplay_host::directory("ui-assets")).loadFonts(fonts);
 }
 
 bool initialize(std::function<void()> settingsChanged) {
@@ -325,7 +325,7 @@ bool initialize(std::function<void()> settingsChanged) {
         translations = emulation::readJson(module.root/"lang/en.json");
         const auto local=emulation::readJson(module.root/"lang"/(language+".json"));
         if(local.is_object())translations.update(local);
-        const resources::Assets assets((module.root/"ui/assets").string());
+        const resources::Assets assets(woplay_host::directory("ui-assets"));
         focusGradient = upload(assets.loadImage("frontend/focus_ring_gradient.png"));
         gameIcon = picture(woplay_host::gameIcon());
         if (const auto path=woplay_host::gameBackground(); !path.empty()) {

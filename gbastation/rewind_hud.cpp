@@ -102,11 +102,17 @@ RewindHud::Result RewindHud::draw(const TicoCore& core, const TicoCore::RewindIm
     const auto timebar=box(101,598,1078,24);
     const auto hovered=[&](Rect bounds){return ImGui::IsMouseHoveringRect(bounds.min,bounds.max,false);};
     const auto clicked=[&](Rect bounds){return armed_&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)&&hovered(bounds);};
-    const auto acceptHint=box(761,663,255,42), backHint=box(1024,663,187,42);
+    const auto leftHint=box(394,663,198,42),rightHint=box(592,663,217,42);
+    const auto acceptHint=box(809,663,215,42),backHint=box(1024,663,187,42);
+    const auto held=[&](Rect bounds){
+        const auto start=io.MouseClickedPos[ImGuiMouseButton_Left];
+        return io.MouseDown[ImGuiMouseButton_Left]&&hovered(bounds)&&start.x>=bounds.min.x&&start.x<bounds.max.x&&
+            start.y>=bounds.min.y&&start.y<bounds.max.y;
+    };
     if(armed_){
         if(press(ImGuiKey_Escape)||press(ImGuiKey_GamepadFaceRight)||clicked(backHint))return Result::Cancel;
         if(press(ImGuiKey_Enter)||press(ImGuiKey_GamepadFaceDown)||clicked(acceptHint))return Result::Accept;
-        const int delta=int(right)-int(left);
+        const int delta=int(right||held(rightHint))-int(left||held(leftHint));
         if(delta!=direction_){
             direction_=delta;
             directionAt_=time;

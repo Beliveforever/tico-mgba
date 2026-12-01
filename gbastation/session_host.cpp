@@ -174,6 +174,13 @@ std::string directory(const char* name) {
     if (kind == "state") return storage.stateWritePath.generic_u8string() + "/";
     if (kind == "cache") return (dataRoot / "cache").generic_u8string();
     if (kind == "module") return moduleDirectory.generic_u8string();
+    if (kind == "ui-assets") {
+#ifdef __ANDROID__
+        return (root / "assets").generic_u8string();
+#else
+        return (moduleDirectory / "ui/assets").generic_u8string();
+#endif
+    }
     if (kind == "overlays") return (root / "overlays").generic_u8string();
     if (kind == "shaders") return (root / "shaders").generic_u8string();
     if (kind == "root") return root.generic_u8string();
@@ -472,6 +479,9 @@ void finish(const std::string& error) {
     try {
         flushStats();
         if (!error.empty()) emulation::status(*launch, "failed", 0, 0, error);
+#ifdef __ANDROID__
+        std::ofstream(launch->directory / "android-core-complete") << "complete\n";
+#endif
     } catch (const std::exception& failure) {
         std::fprintf(stderr, "WoPlay session close: %s\n", failure.what());
     }

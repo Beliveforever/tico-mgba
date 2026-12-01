@@ -29,6 +29,10 @@
 #include <sys/types.h>
 #include <vector>
 #include "TicoLogger.h"
+#ifdef __ANDROID__
+#include <jni.h>
+#include <unistd.h>
+#endif
 
 // RetroAchievements
 #include "rc_client.h"
@@ -912,9 +916,54 @@ static bool IsRomName(const std::string &name)
     return false;
 }
 
-bool TicoCore::ReadRomFile(const std::string &path, std::vector<uint8_t> &out)
+#ifdef __ANDROID__
+namespace {
+class AndroidRomDocument {
+public:
+    explicit AndroidRomDocument(const std::string& path) {
+        auto* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+        const auto activity = static_cast<jobject>(SDL_AndroidGetActivity());
+        if (!env || !activity) return;
+        const auto type = env->GetObjectClass(activity);
+        const auto method = env->GetMethodID(type, "openWoPlayRom", "([B)I");
+        if (method) {
+            const auto size = static_cast<jsize>(path.size());
+            if (const auto bytes = env->NewByteArray(size)) {
+                env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte*>(path.data()));
+                descriptor = env->CallIntMethod(activity, method, bytes);
+                env->DeleteLocalRef(bytes);
+            }
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            descriptor = unavailable;
+        }
+        env->DeleteLocalRef(type);
+        env->DeleteLocalRef(activity);
+    }
+    AndroidRomDocument(const AndroidRomDocument&) = delete;
+    AndroidRomDocument& operator=(const AndroidRomDocument&) = delete;
+    ~AndroidRomDocument() { if (descriptor >= 0) close(descriptor); }
+
+    static constexpr int unavailable = -1;
+    int descriptor = unavailable;
+};
+}
+#endif
+
+bool TicoCore::ReadRomFile(const std::string &path, std::vector<uint8_t> &out, [[maybe_unused]] int descriptor)
 {
-    FILE *fp = TicoSafeFile::Open(path, "rb");
+    FILE *fp = nullptr;
+#ifdef __ANDROID__
+    if (descriptor >= 0) {
+        const int input = dup(descriptor);
+        if (input >= 0) {
+            fp = fdopen(input, "rb");
+            if (!fp) close(input);
+        }
+    } else
+#endif
+        fp = TicoSafeFile::Open(path, "rb");
     if (!fp)
     {
         tico_debug_log("ERROR: Failed to open file: %s", path.c_str());
@@ -941,7 +990,7 @@ bool TicoCore::ReadRomFile(const std::string &path, std::vector<uint8_t> &out)
 }
 
 // The first GBA/GB/GBC ROM in a .zip, .7z or .rar (libarchive from portlibs).
-bool TicoCore::ReadRomFromArchive(const std::string &path, std::vector<uint8_t> &out)
+bool TicoCore::ReadRomFromArchive(const std::string &path, std::vector<uint8_t> &out, [[maybe_unused]] int descriptor)
 {
     struct archive *ar = archive_read_new();
     archive_read_support_format_zip(ar);
@@ -951,6 +1000,9 @@ bool TicoCore::ReadRomFromArchive(const std::string &path, std::vector<uint8_t> 
     archive_read_support_filter_all(ar);
 #ifdef _WIN32
     const auto result = archive_read_open_filename_w(ar, std::filesystem::u8path(path).c_str(), 64 * 1024);
+#elif defined(__ANDROID__)
+    const auto result = descriptor >= 0 ? archive_read_open_fd(ar, descriptor, 64 * 1024) :
+        archive_read_open_filename(ar, path.c_str(), 64 * 1024);
 #else
     const auto result = archive_read_open_filename(ar, path.c_str(), 64 * 1024);
 #endif
@@ -1019,15 +1071,24 @@ bool TicoCore::LoadGame(const std::string &path)
 
     // need_fullpath = false: load ROM into memory. A .zip, .7z or .rar holds
     // the ROM, which the core needs unpacked.
+    int descriptor = -1;
+#ifdef __ANDROID__
+    const AndroidRomDocument document(path);
+    descriptor = document.descriptor;
+    if (descriptor == AndroidRomDocument::unavailable) {
+        tico_debug_log("ERROR: Original ROM document is unavailable: %s", path.c_str());
+        return false;
+    }
+#endif
     if (IsArchivePath(path))
     {
-        if (!ReadRomFromArchive(path, m_romData))
+        if (!ReadRomFromArchive(path, m_romData, descriptor))
         {
             tico_debug_log("ERROR: No ROM found in %s", path.c_str());
             return false;
         }
     }
-    else if (!ReadRomFile(path, m_romData))
+    else if (!ReadRomFile(path, m_romData, descriptor))
     {
         return false;
     }
