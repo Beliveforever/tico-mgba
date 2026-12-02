@@ -752,8 +752,8 @@ void checkIosMenu() {
     const char* value = nullptr;
     require(running->GetVariable("mgba_solar_sensor_level",&value) && value &&
             std::string(value)=="3", "Core option did not reach mGBA");
-    a.setDisplaySetting("mode","four_three");
-    require(woplay_host::displayGeometry().mode=="four_three", "Display geometry failed");
+    a.setDisplaySetting("mode","integer");
+    require(woplay_host::displayGeometry().mode=="integer", "Display geometry failed");
     require(!a.shaderPresets().empty() && a.multiplayer, "Missing shader or multiplayer menu");
     a.command(menus::CoreCommand::SaveState,menus::SlotGroup::Manual,1);
 }

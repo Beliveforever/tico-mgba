@@ -555,6 +555,12 @@ void Shutdown()
     if (s_ctx.instance)
         vkDestroyInstance(s_ctx.instance, nullptr);
     s_ctx = {};
+    s_swapExtent = {};
+    s_frameSlot = s_imageIndex = 0;
+    s_frameCounter = 0;
+    s_frameActive = s_swapchainDirty = false;
+    s_vsync = true;
+    s_screenshotPath.clear();
     s_swapFormat = VK_FORMAT_UNDEFINED;
     s_ready = false;
 }
