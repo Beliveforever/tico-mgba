@@ -75,6 +75,8 @@ public:
 
     /// @brief Unload current game
     void UnloadGame();
+    const std::vector<uint8_t>& romBytes() const {return m_romData;}
+    bool IsGBARom() const {return m_romData.size()>0xb2 && m_romData[0xb2]==0x96;}
 
     /// @brief Run a single frame
     void RunFrame();

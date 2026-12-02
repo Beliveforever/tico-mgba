@@ -31,6 +31,9 @@ struct RewindSettings {
 bool active();
 bool initialize(int argc, char** argv);
 bool launchingGame();
+std::string currentProfileId();
+std::string currentGameId();
+std::string seatSavePath(const std::string& profileId);
 std::string platform();
 std::string rom();
 std::string title();

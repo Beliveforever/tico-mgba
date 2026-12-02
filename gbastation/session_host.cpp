@@ -86,6 +86,16 @@ void flushStats() {
 bool active() { return launch.has_value(); }
 bool launchingGame() { return !uuid.empty(); }
 std::string platform() { return system; }
+std::string currentProfileId(){return profile;}
+std::string currentGameId(){return uuid;}
+std::string seatSavePath(const std::string& id){
+    emulation::ensureGameStorage(root,system,{uuid},{},id);
+    auto folder=emulation::resolveGameStorage(root,system,uuid,core.id,id).savepath;
+    auto path=folder/"save.srm";
+    if(!emulation::insideDirectory(path,emulation::profileDirectory(root,id)))throw std::runtime_error("无效的机位存档路径");
+    fs::create_directories(folder);
+    return path.generic_u8string();
+}
 std::string rom() { return romPath; }
 std::string title() { return gameTitle; }
 RewindSettings rewindSettings() { return rewindPreferences; }

@@ -1,5 +1,6 @@
 #include <SDL.h>
 #include "menu_host.hpp"
+#include "link_play.hpp"
 #include "menu_effects.hpp"
 #include "session_host.hpp"
 #include "session_data.hpp"
@@ -338,6 +339,10 @@ bool initialize(std::function<void()> settingsChanged) {
         playerAvatar = picture(woplay_host::playerAvatar());
         if (!playerAvatar.value) playerAvatar = upload(assets.loadImage("frontend/avatar-default.webp"));
         menus::CoreActions actions;
+        if(woplay_host::platform()=="gba"&&woplay_host::launchingGame())actions.multiplayer=[]{
+            if(running&&running->IsGBARom())linkplay::open();
+            else notify("当前游戏不支持 GBA 通信线");
+        };
         actions.resumePolicy = woplay_host::resumePolicy;
         actions.setResumePolicy = [](const std::string& mode) {
             woplay_host::setOptionJson("resume_on_launch", emulation::Json(mode).dump());

@@ -47,6 +47,8 @@ set(BUILD_LIBRETRO ON CACHE BOOL "" FORCE)
 set(LIBRETRO_STATIC ON CACHE BOOL "" FORCE)
 add_subdirectory("${ROOT}" mgba EXCLUDE_FROM_ALL)
 
+target_sources(mgba_libretro PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/link_core.c" "${ROOT}/src/gba/sio/lockstep.c")
+
 file(GLOB rcheevos_sources "${ROOT}/rcheevos/src/*.c" "${ROOT}/rcheevos/src/*/*.c")
 list(FILTER rcheevos_sources EXCLUDE REGEX "rc_client_external\\.c$")
 add_library(rcheevos STATIC ${rcheevos_sources})
@@ -54,7 +56,7 @@ target_include_directories(rcheevos PUBLIC "${ROOT}/rcheevos/include" PRIVATE "$
 target_compile_definitions(rcheevos PUBLIC RC_CLIENT_SUPPORTS_HASH)
 
 set(sources
-    session_host.cpp menu_host.cpp state_store.cpp menu_effects.cpp rewind_hud.cpp
+    link_play.cpp link_room.cpp session_host.cpp menu_host.cpp state_store.cpp menu_effects.cpp rewind_hud.cpp
     "${TICO}/TicoMain.cpp" "${TICO}/TicoCore.cpp" "${TICO}/UsbStorage.cpp"
     "${TICO}/TicoVulkan.cpp" "${TICO}/TicoShaderChain.cpp" "${TICO}/TicoSlang.cpp"
     "${TICO}/overlay/imgui_overlay.cpp" "${TICO}/overlay/overlay_ui.cpp" "${TICO}/overlay/ra_alerts.cpp"
@@ -79,7 +81,7 @@ target_include_directories(woplay-mgba PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gene
     "${TICO}/deps/SPIRV-Reflect" "${ROOT}/src/platform/libretro"
     "${LRC}/include")
 target_compile_definitions(woplay-mgba PRIVATE WOPLAY_HOST IMGUI_IMPL_VULKAN_NO_PROTOTYPES
-    TICO_APP_VERSION="3.0.2-woplay.10")
+    TICO_APP_VERSION="3.0.2-woplay.11")
 target_link_libraries(woplay-mgba PRIVATE gbs::core_ui mgba_libretro rcheevos glslang
     glslang-default-resource-limits Threads::Threads)
 
@@ -131,7 +133,7 @@ elseif(GBS_PLATFORM STREQUAL "windows")
     get_filename_component(sodium_bin "${sodium_library_dir}/../bin" ABSOLUTE)
     get_filename_component(compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
     target_compile_definitions(woplay-mgba PRIVATE VK_NO_PROTOTYPES NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(woplay-mgba PRIVATE SDL2::SDL2main SDL2::SDL2 SDL2_mixer::SDL2_mixer
+    target_link_libraries(woplay-mgba PRIVATE ws2_32 z SDL2::SDL2main SDL2::SDL2 SDL2_mixer::SDL2_mixer
         CURL::libcurl LibArchive::LibArchive PkgConfig::SODIUM)
     install(TARGETS woplay-mgba RUNTIME_DEPENDENCY_SET mgba_runtime RUNTIME DESTINATION .)
     install(RUNTIME_DEPENDENCY_SET mgba_runtime
@@ -195,7 +197,7 @@ elseif(GBS_PLATFORM STREQUAL "macos")
     add_dependencies(sodium_local sodium_build)
     target_compile_definitions(woplay-mgba PRIVATE VK_NO_PROTOTYPES WOPLAY_MOLTENVK="${MOLTENVK}")
     target_link_libraries(woplay-mgba PRIVATE SDL2::SDL2 SDL2_mixer::SDL2_mixer-static
-        CURL::libcurl archive_static sodium_local ${CMAKE_DL_LIBS})
+        CURL::libcurl archive_static sodium_local z ${CMAKE_DL_LIBS})
     install(TARGETS woplay-mgba RUNTIME DESTINATION .)
 else()
     message(FATAL_ERROR "WoPlay mGBA does not have a build for ${GBS_PLATFORM}")

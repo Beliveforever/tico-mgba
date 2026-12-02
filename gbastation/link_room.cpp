@@ -1,0 +1,176 @@
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <cerrno>
+#endif
+#include "link_room.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <stdexcept>
+
+namespace linkplay {
+namespace {
+#ifdef _WIN32
+using Socket=SOCKET;
+constexpr Socket invalid=INVALID_SOCKET;
+void closeSocket(Socket s){if(s!=invalid)closesocket(s);}
+bool pending(){auto e=WSAGetLastError();return e==WSAEWOULDBLOCK||e==WSAEINPROGRESS;}
+bool nonblock(Socket s){u_long on=1;return ioctlsocket(s,FIONBIO,&on)==0;}
+using SockLen=int;
+#else
+using Socket=int;
+constexpr Socket invalid=-1;
+void closeSocket(Socket s){if(s!=invalid)close(s);}
+bool pending(){return errno==EAGAIN||errno==EWOULDBLOCK||errno==EINPROGRESS;}
+bool nonblock(Socket s){return fcntl(s,F_SETFL,O_NONBLOCK)==0;}
+using SockLen=socklen_t;
+#endif
+constexpr uint16_t port=38642;
+constexpr size_t maxPacket=1024*1024;
+struct Peer{
+    Socket fd=invalid;
+    bool connecting=false;
+    std::chrono::steady_clock::time_point since;
+    Bytes in,out;
+};
+void setup(Socket fd){
+    if(!nonblock(fd))throw std::runtime_error("无法初始化联机套接字");
+    int on=1;
+    setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,reinterpret_cast<const char*>(&on),sizeof(on));
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof(on));
+#endif
+}
+}
+struct Room::State{
+    Socket listener=invalid;
+    std::array<Peer,4> peers;
+    bool accepting=false;
+    State(){
+#ifdef _WIN32
+        WSADATA data;
+        if(WSAStartup(MAKEWORD(2,2),&data))throw std::runtime_error("无法初始化网络");
+#endif
+    }
+    ~State(){closeSocket(listener);for(auto& p:peers)closeSocket(p.fd);
+#ifdef _WIN32
+        WSACleanup();
+#endif
+    }
+};
+Room::Room():state_(new State){}
+Room::~Room()=default;
+void Room::host(){
+    Socket fd=state_->listener=socket(AF_INET,SOCK_STREAM,0);
+    sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(port);addr.sin_addr.s_addr=htonl(INADDR_ANY);
+    if(fd==invalid||!nonblock(fd)||bind(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))||listen(fd,3))
+        throw std::runtime_error("创建失败，请检查房间端口是否已占用");
+}
+std::string Room::address()const{
+    char host[256]{};
+    std::string ip="127.0.0.1";
+#ifndef __SWITCH__
+    addrinfo hints{},*list=nullptr; hints.ai_family=AF_INET;
+    if(!gethostname(host,sizeof(host))&&!getaddrinfo(host,nullptr,&hints,&list)){
+        for(auto* it=list;it;it=it->ai_next){
+            const auto addr=reinterpret_cast<sockaddr_in*>(it->ai_addr)->sin_addr;
+            if((ntohl(addr.s_addr)>>24)!=127){ip=inet_ntoa(addr);break;}
+        }
+        freeaddrinfo(list);
+    }
+#else
+    in_addr addr{};addr.s_addr=gethostid();ip=inet_ntoa(addr);
+#endif
+    return ip+":"+std::to_string(port);
+}
+void Room::join(const std::string& address){
+    const auto split=address.find(':');
+    const std::string ip=address.substr(0,split);
+    unsigned selected=port;
+    if(split!=std::string::npos){
+        auto suffix=address.substr(split+1);
+        if(suffix.empty()||suffix.size()>5||suffix.find_first_not_of("0123456789")!=std::string::npos)
+            throw std::runtime_error("端口无效");
+        selected=std::stoul(suffix);
+    }
+    sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(selected);
+    if(!selected||selected>65535||inet_pton(AF_INET,ip.c_str(),&addr.sin_addr)!=1)
+        throw std::runtime_error("请输入有效的 IPv4 房间地址");
+    auto& p=state_->peers[0];
+    p.fd=socket(AF_INET,SOCK_STREAM,0);setup(p.fd);
+    if(connect(p.fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))<0){
+        if(!pending())throw std::runtime_error("连接失败");
+        p.connecting=true;p.since=std::chrono::steady_clock::now();
+    }
+}
+bool Room::connected(int id)const{return id>=0&&id<4&&state_->peers[id].fd!=invalid&&!state_->peers[id].connecting;}
+void Room::disconnect(int id){auto& p=state_->peers.at(id);closeSocket(p.fd);p=Peer{};}
+bool Room::send(int id,Packet type,const Bytes& data){
+    auto& p=state_->peers.at(id);
+    if(p.fd==invalid||data.size()+1>maxPacket)return false;
+    if(type==Packet::Frame&&!p.out.empty())return false;
+    if(p.out.size()>2*maxPacket)return false;
+    uint32_t n=htonl(static_cast<uint32_t>(data.size()+1));
+    const auto raw=reinterpret_cast<uint8_t*>(&n);
+    p.out.insert(p.out.end(),raw,raw+4);p.out.push_back(static_cast<uint8_t>(type));
+    p.out.insert(p.out.end(),data.begin(),data.end());
+    return true;
+}
+void Room::poll(const std::function<void(Message)>& receive){
+    if(state_->listener!=invalid){
+        Socket fd=accept(state_->listener,nullptr,nullptr);
+        if(fd!=invalid){
+            auto it=std::find_if(state_->peers.begin()+1,state_->peers.end(),[](const Peer& p){return p.fd==invalid;});
+            if(it==state_->peers.end())closeSocket(fd);
+            else{it->fd=fd;setup(fd);}
+        }
+    }
+    for(int i=0;i<4;++i){
+        auto& p=state_->peers[i];if(p.fd==invalid)continue;
+        auto lost=[&]{disconnect(i);receive({i,Packet::Leave,{}});};
+        if(p.connecting){
+            fd_set w,x;FD_ZERO(&w);FD_ZERO(&x);FD_SET(p.fd,&w);FD_SET(p.fd,&x);timeval zero{};
+            int ready=select(static_cast<int>(p.fd)+1,nullptr,&w,&x,&zero);
+            if(!ready&&std::chrono::steady_clock::now()-p.since<std::chrono::seconds(8))continue;
+            int error=0;SockLen size=sizeof(error);
+            if(ready<=0||getsockopt(p.fd,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&error),&size)||error){lost();continue;}
+            p.connecting=false;
+        }
+        if(!p.out.empty()){
+#ifdef MSG_NOSIGNAL
+            constexpr int flags=MSG_NOSIGNAL;
+#else
+            constexpr int flags=0;
+#endif
+            int sent=::send(p.fd,reinterpret_cast<const char*>(p.out.data()),static_cast<int>(p.out.size()),flags);
+            if(sent>0)p.out.erase(p.out.begin(),p.out.begin()+sent);
+            else if(!sent||!pending()){lost();continue;}
+        }
+        uint8_t buffer[32768];
+        for(int chunk=0;chunk<32;++chunk){
+            int n=recv(p.fd,reinterpret_cast<char*>(buffer),sizeof(buffer),0);
+            if(n<=0){if(!n||!pending())lost();break;}
+            p.in.insert(p.in.end(),buffer,buffer+n);
+            while(p.in.size()>=4){
+                uint32_t len;memcpy(&len,p.in.data(),4);len=ntohl(len);
+                if(!len||len>maxPacket){lost();break;}
+                if(p.in.size()<len+4)break;
+                Message m{i,static_cast<Packet>(p.in[4]),Bytes(p.in.begin()+5,p.in.begin()+4+len)};
+                p.in.erase(p.in.begin(),p.in.begin()+4+len);
+                receive(std::move(m));
+                if(p.fd==invalid)break;
+            }
+            if(p.fd==invalid)break;
+        }
+    }
+}
+}

@@ -7,6 +7,7 @@
 #include "../gbastation/menu_host.hpp"
 #ifdef WOPLAY_HOST
 #include "../gbastation/session_data.hpp"
+#include "../gbastation/link_play.hpp"
 #include "../gbastation/rewind_hud.hpp"
 #include "woplay/input/actions.hpp"
 #include "woplay/ui_components/binding_capture.hpp"
@@ -129,7 +130,7 @@ static float g_hudFps = 0.0f;
 static bool g_running = true;
 static TicoAudio g_audio;
 static SDL_AudioDeviceID g_audioDevice = 0;
-static SDL_GameController *g_controllers[4] = {nullptr, nullptr, nullptr, nullptr};
+static std::vector<SDL_GameController*> g_controllers;
 static bool g_controllersDirty = true;
 
 
@@ -195,10 +196,10 @@ static void RefreshControllers()
 {
     CloseControllers();
 
-    int controllerIndex = 0;
+    g_controllers.clear();
     int joystickCount = SDL_NumJoysticks();
 
-    for (int i = 0; i < joystickCount && controllerIndex < 4; ++i)
+    for (int i = 0; i < joystickCount; ++i)
     {
         if (!SDL_IsGameController(i))
             continue;
@@ -210,7 +211,7 @@ static void RefreshControllers()
             continue;
         }
 
-        g_controllers[controllerIndex++] = controller;
+        g_controllers.push_back(controller);
     }
 
     g_controllersDirty = false;
@@ -2227,12 +2228,15 @@ void HandleInput()
         RefreshControllers();
     }
 
-    for (int i = 0; i < 4; ++i)
+    for (size_t i = 0; i < std::min<size_t>(4,g_controllers.size()); ++i)
     {
         if (g_controllers[i])
             controllers[numControllers++] = g_controllers[i];
     }
 
+#ifdef WOPLAY_HOST
+    if(linkplay::active())return;
+#endif
     RunMenuAction();
     if (!g_running)
         return;
@@ -2362,6 +2366,12 @@ void Render()
 #ifdef WOPLAY_HOST
     rewindVisible = g_rewindHud.active();
 #endif
+    #ifdef WOPLAY_HOST
+    if(linkplay::active()){
+        woplay_menu::input(linkplay::menuController(g_controllers));
+        FeedMenuTouch();
+    }else
+#endif
     if (woplay_host::active() && (g_menuOpen || rewindVisible)) {
         const auto pad = std::find_if(std::begin(g_controllers),std::end(g_controllers),
                                       [](const auto* controller) { return controller != nullptr; });
@@ -2372,6 +2382,24 @@ void Render()
 #endif
     ImGui::NewFrame();
 
+#ifdef WOPLAY_HOST
+    if(linkplay::active()&&g_core){
+        if(!linkplay::playing()){
+            auto size=ImGui::GetIO().DisplaySize;
+            DrawGame(cmd,ImGui::GetBackgroundDrawList(),size);
+            ImGui::GetBackgroundDrawList()->AddRectFilled({0,0},size,IM_COL32(10,14,23,175));
+        }
+        linkplay::draw(*g_core,g_controllers,cmd,[](const int16_t* data,size_t count,unsigned rate){
+            g_audio.SetCoreSampleRate(rate);
+            g_audio.PushSamples(data,count);
+        });
+        if(linkplay::playing())woplay_host::frame();
+        if(linkplay::finished())g_running=false;
+        ImGui::Render();
+        if(cmd)TicoVulkan::EndFrame(ImGui::GetDrawData());
+        return;
+    }
+#endif
     int w, h;
     GetDisplayResolution(w, h);
     ImVec2 displaySize((float)w, (float)h);
@@ -2737,6 +2765,11 @@ int main(int argc, char *argv[])
     }
 
     LOG_INFO("HOME", "Starting cleanup...");
+#ifdef WOPLAY_HOST
+    if(linkplay::playing())g_woplayAutoSaved=true;
+    TicoVulkan::WaitIdle();
+    if(!linkplay::shutdown())woplayError="Could not write multiplayer cartridge saves";
+#endif
     if (!g_woplayAutoSaved) {
         const bool hostedGame = woplay_host::active() && g_core && g_core->IsGameLoaded();
         const bool saved = !hostedGame || g_core->SavePersistent();
