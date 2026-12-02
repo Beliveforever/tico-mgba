@@ -110,6 +110,21 @@ std::optional<emulation::LaunchWindow> windowPlacement() {
 
 bool initialize(int argc, char**) {
     if (argc != 1) return false;
+    // On iOS this host is entered repeatedly in the frontend process.
+    launch.reset();
+    states.reset();
+    storage = {};
+    stateError.clear();
+    uuid.clear();
+    romPath.clear();
+    gameTitle.clear();
+    iconPath.clear();
+    backgroundPath.clear();
+    avatarPath.clear();
+    loaded = counted = false;
+    elapsed = sessionElapsed = 0;
+    lastFrame = {};
+
 #ifdef __SWITCH__
     root = "sdmc:/WoPlay";
 #else
@@ -185,7 +200,9 @@ std::string directory(const char* name) {
     if (kind == "cache") return (dataRoot / "cache").generic_u8string();
     if (kind == "module") return moduleDirectory.generic_u8string();
     if (kind == "ui-assets") {
-#ifdef __ANDROID__
+#if defined(WOPLAY_EMBEDDED_IOS)
+        return (fs::u8path(launch->request.at("returnProgram").get<std::string>()).parent_path() / "assets").generic_u8string();
+#elif defined(__ANDROID__)
         return (root / "assets").generic_u8string();
 #else
         return (moduleDirectory / "ui/assets").generic_u8string();

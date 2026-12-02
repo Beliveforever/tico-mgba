@@ -22,6 +22,9 @@
 #include <switch.h>
 #endif
 
+#ifdef WOPLAY_EMBEDDED_IOS
+#include <TargetConditionals.h>
+#endif
 namespace woplay_menu {
 namespace {
 using namespace gbastation;
@@ -84,6 +87,9 @@ std::unique_ptr<menus::CoreMenu> menu;
 std::unique_ptr<VulkanMenuEffects> effects;
 TicoCore* running = nullptr;
 Action pending = Action::None;
+#if defined(WOPLAY_EMBEDDED_IOS) && TARGET_OS_SIMULATOR
+std::optional<menus::CoreActions> smokeActions;
+#endif
 ShaderCallbacks shader;
 emulation::Json translations;
 bool chinese = true;
@@ -527,6 +533,9 @@ bool initialize(std::function<void()> settingsChanged) {
             try { woplay_host::resetShaderParameters(); }
             catch (const std::exception& error) { notify(error.what()); }
         };
+#if defined(WOPLAY_EMBEDDED_IOS) && TARGET_OS_SIMULATOR
+        if (std::getenv("WOPLAY_SMOKE_ROM")) smokeActions = actions;
+#endif
         menu = std::make_unique<menus::CoreMenu>(textures, fonts, module, std::move(actions));
         if (!woplay_host::launchingGame()) menu->showSettings();
         return true;
@@ -717,7 +726,49 @@ void touch(const SwitchFrontend::OverlayUI::TouchInput& input) {
 }
 void notify(const std::string& text) { if (menu) menu->notify(text); }
 Action takeAction() { return std::exchange(pending, Action::None); }
+#if defined(WOPLAY_EMBEDDED_IOS) && TARGET_OS_SIMULATOR
+void checkIosMenu() {
+    const auto& a = smokeActions.value();
+    const auto require = [](bool ok, const char* detail) {
+        if (!ok) throw std::runtime_error(detail);
+    };
+    require(running && running->IsGameLoaded(), "No loaded game in menu");
+    require(a.state(menus::SlotGroup::Manual,1).occupied == false, "Unexpected slot in fresh test game");
+    require(a.cheats().empty(), "Cheats leaked between games");
+    require(a.openCheatFile("") && a.editCheat(-1,"Smoke test","02000000:01"), "Cannot create cheat");
+    require(a.pinCheat(0) && a.cheats().at(0).pinned, "Cannot pin cheat");
+    a.toggleCheat(0);
+    require(a.cheats().at(0).enabled, "Cannot enable cheat");
+    require(a.deleteCheat(0) && a.cheats().empty(), "Cannot delete cheat");
+    const auto memory = a.readMemory();
+    require(!memory.regions.empty() && a.memoryGame(), "No game memory");
+    const auto& region = memory.regions.front();
+    require(a.setMemoryFreeze(region.address,region.bank,1,42,true) &&
+            a.readMemory().regions.front().bytes.at(0)==42, "Memory write failed");
+    a.clearMemoryFreezes();
+    a.setSetting("map_a","X",true);
+    require(a.setting("map_a",true)=="X", "Control binding failed");
+    a.setSetting("mgba_solar_sensor_level","3",true);
+    const char* value = nullptr;
+    require(running->GetVariable("mgba_solar_sensor_level",&value) && value &&
+            std::string(value)=="3", "Core option did not reach mGBA");
+    a.setDisplaySetting("mode","four_three");
+    require(woplay_host::displayGeometry().mode=="four_three", "Display geometry failed");
+    require(!a.shaderPresets().empty() && a.multiplayer, "Missing shader or multiplayer menu");
+    a.command(menus::CoreCommand::SaveState,menus::SlotGroup::Manual,1);
+}
+#endif
+
 void shutdown() {
+#if defined(WOPLAY_EMBEDDED_IOS) && TARGET_OS_SIMULATOR
+    smokeActions.reset();
+#endif
+    previews.clear();
+    overlayFile.clear();
+    overlayTexture = {};
+    pending = Action::None;
+    pendingState.reset();
+    style = {};
     menu.reset();
     if(pauseBackgroundDecode.valid())pauseBackgroundDecode={};
     pauseBackground={};

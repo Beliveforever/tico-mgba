@@ -75,10 +75,19 @@ size_t __nx_heap_size = 0;
 // Globals
 //==============================================================================
 
+#ifdef WOPLAY_EMBEDDED_IOS
+#include <TargetConditionals.h>
+#if TARGET_OS_SIMULATOR
+namespace woplay_menu { void checkIosMenu(); }
+#endif
+#endif
 static SDL_Window *g_window = nullptr;
-#ifdef __ANDROID__
-static void HandleAndroidInput(const SDL_Event& event);
-static void DrawAndroidControls(ImDrawList& draw, ImVec2 displaySize);
+#if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
+static void HandleTouchInput(const SDL_Event& event);
+#ifdef WOPLAY_EMBEDDED_IOS
+static bool backgrounded = false;
+#endif
+static void DrawTouchControls(ImDrawList& draw, ImVec2 displaySize);
 #endif
 static std::unique_ptr<TicoShaderChain> g_chain;
 static std::string g_activePreset = "\x01"; // forces the first load
@@ -287,7 +296,7 @@ bool InitWindow()
     int x = SDL_WINDOWPOS_CENTERED, y = SDL_WINDOWPOS_CENTERED;
     int width = TicoConfig::WINDOW_WIDTH, height = TicoConfig::WINDOW_HEIGHT;
     Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
     flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 #endif
 #ifdef WOPLAY_HOST
@@ -300,6 +309,13 @@ bool InitWindow()
             flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
         else if (placement->mode == woplay_host::emulation::LaunchWindowMode::Maximized)
             flags |= SDL_WINDOW_MAXIMIZED;
+    }
+#endif
+#ifdef WOPLAY_EMBEDDED_IOS
+    SDL_DisplayMode display{};
+    if (SDL_GetCurrentDisplayMode(0, &display) == 0) {
+        width = display.w;
+        height = display.h;
     }
 #endif
     g_window = SDL_CreateWindow(woplay_host::active() ? "WoPlay - mGBA" : "mgba",
@@ -529,8 +545,18 @@ void ProcessEvents()
     SDL_Event event;
     while (SDL_PollEvent(&event))
     {
-#ifdef __ANDROID__
-        HandleAndroidInput(event);
+#if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
+        HandleTouchInput(event);
+#ifdef WOPLAY_EMBEDDED_IOS
+        if (event.type == SDL_APP_WILLENTERBACKGROUND) {
+            backgrounded = true;
+            if (g_core && g_core->IsGameLoaded()) {
+                g_core->SavePersistent();
+                woplay_host::pause();
+            }
+        }
+        if (event.type == SDL_APP_DIDENTERFOREGROUND) backgrounded = false;
+#endif
 #endif
 #ifndef __SWITCH__
         bool framingInput = false;
@@ -1403,8 +1429,8 @@ static ImVec4 DrawGame(VkCommandBuffer cmd, ImDrawList *dl, ImVec2 displaySize)
     if (tex != ImTextureID_Invalid)
         dl->AddImage(tex, ImVec2(rect.x, rect.y), ImVec2(rect.x + rect.z, rect.y + rect.w));
     if (woplay_host::active()) woplay_menu::drawOverlay(*dl,displaySize);
-#ifdef __ANDROID__
-    if (woplay_host::active() && !g_menuOpen && !g_rewindHud.active()) DrawAndroidControls(*dl, displaySize);
+#if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
+    if (woplay_host::active() && !g_menuOpen && !g_rewindHud.active()) DrawTouchControls(*dl, displaySize);
 #endif
     return rect;
 }
@@ -1421,7 +1447,7 @@ static constexpr uint32_t SwitchBit(SwitchButton button)
     return 1u << static_cast<unsigned>(button);
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
 namespace {
 struct TouchControl {
     float x;
@@ -1444,11 +1470,11 @@ constexpr TouchControl touchControls[] = {
     {.50f, .075f, 0, "II"},
 };
 
-std::map<SDL_FingerID, uint32_t> androidFingers;
+std::map<SDL_FingerID, uint32_t> touchFingers;
 
-uint32_t AndroidButtonsHeld() {
+uint32_t TouchButtonsHeld() {
     uint32_t mask = 0;
-    for (const auto& finger : androidFingers) mask |= finger.second;
+    for (const auto& finger : touchFingers) mask |= finger.second;
     return mask;
 }
 
@@ -1457,14 +1483,14 @@ float TouchRadius(ImVec2 size) {
 }
 }
 
-static void HandleAndroidInput(const SDL_Event& event) {
+static void HandleTouchInput(const SDL_Event& event) {
     if (!woplay_host::active() || !g_core) return;
     if (event.type == SDL_APP_WILLENTERBACKGROUND ||
         (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST))
-        androidFingers.clear();
+        touchFingers.clear();
     if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) && event.key.keysym.scancode == SDL_SCANCODE_AC_BACK) {
         if (!g_menuOpen && event.type == SDL_KEYDOWN && !event.key.repeat) {
-            androidFingers.clear();
+            touchFingers.clear();
             OpenMenu();
         } else if (event.type == SDL_KEYUP) {
             ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
@@ -1474,7 +1500,7 @@ static void HandleAndroidInput(const SDL_Event& event) {
         return;
     }
     if (event.type == SDL_FINGERUP) {
-        androidFingers.erase(event.tfinger.fingerId);
+        touchFingers.erase(event.tfinger.fingerId);
         return;
     }
     if (g_menuOpen || g_rewindHud.active() ||
@@ -1482,7 +1508,7 @@ static void HandleAndroidInput(const SDL_Event& event) {
     int width = 0, height = 0;
     SDL_GetWindowSize(g_window, &width, &height);
     const float radius = TouchRadius({float(width), float(height)});
-    auto& mask = androidFingers[event.tfinger.fingerId];
+    auto& mask = touchFingers[event.tfinger.fingerId];
     mask = 0;
     for (const auto& control : touchControls) {
         const float dx = (event.tfinger.x - control.x) * width;
@@ -1490,16 +1516,16 @@ static void HandleAndroidInput(const SDL_Event& event) {
         if (dx * dx + dy * dy > radius * radius) continue;
         if (control.mask) mask |= control.mask;
         else if (event.type == SDL_FINGERDOWN) {
-            androidFingers.clear();
+            touchFingers.clear();
             OpenMenu();
             return;
         }
     }
 }
 
-static void DrawAndroidControls(ImDrawList& draw, ImVec2 size) {
+static void DrawTouchControls(ImDrawList& draw, ImVec2 size) {
     const float radius = TouchRadius(size);
-    const auto held = AndroidButtonsHeld();
+    const auto held = TouchButtonsHeld();
     auto* font = ImGui::GetFont();
     for (const auto& control : touchControls) {
         const ImVec2 center{control.x * size.x, control.y * size.y};
@@ -2299,8 +2325,8 @@ void HandleInput()
             SDL_GameController *controller=p<numControllers?controllers[p]:nullptr;
             if(!controller&&p>0)continue;
             uint32_t held=controller?SwitchButtonsHeld(controller):0;
-#ifdef __ANDROID__
-            if (p == 0) held |= AndroidButtonsHeld();
+#if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
+            if (p == 0) held |= TouchButtonsHeld();
 #endif
             if (analogDpad && controller)
             {
@@ -2543,8 +2569,29 @@ void Render()
 // Main
 //==============================================================================
 
+#ifdef WOPLAY_EMBEDDED_IOS
+extern "C" int woplay_mgba_main(int argc, char **argv)
+#else
 int main(int argc, char *argv[])
+#endif
 {
+#ifdef WOPLAY_EMBEDDED_IOS
+    g_menuOpen = g_toggleHeld = g_waitGameInput = g_woplayAutoSaved = false;
+    g_ffHotkeyHeld = g_ffLatched = g_loadUndoHeld = g_loadUndoReleased = false;
+    g_navHeldPrev = g_navRepeatFrames = 0;
+    g_loadUndoUntil = g_loadUndoTap = {};
+    g_activePreset = "\x01";
+    g_lastFrame = {};
+    g_lastFrameTick = {};
+    g_frameAccum = 0;
+    hotkeyHeld = {};
+    lastHotkeyBindings = {};
+    rewindLatched = rewinding = rapidLatched = rapidEnabled = false;
+    touchFingers.clear();
+    backgrounded = false;
+    g_window = nullptr;
+    g_audioDevice = 0;
+#endif
 #ifdef __ANDROID__
     const char* storage = SDL_AndroidGetInternalStoragePath();
     if (!storage || setenv("WOPLAY_DATA_ROOT", (std::string(storage) + "/WoPlay").c_str(), 1) != 0)
@@ -2555,7 +2602,11 @@ int main(int argc, char *argv[])
     std::setlocale(LC_ALL, "");
 #ifdef WOPLAY_HOST
     try {
+#ifdef WOPLAY_EMBEDDED_IOS
+        if (!woplay_host::initialize(argc, argv)) return 2;
+#else
         woplay_host::initialize(argc, argv);
+#endif
     } catch (const std::exception& error) {
         std::fprintf(stderr, "WoPlay startup: %s\n", error.what());
         woplay_host::finish(error.what());
@@ -2741,6 +2792,10 @@ int main(int argc, char *argv[])
     // Vsync limits presentation. The core uses its own clock across refresh rates.
     bool lastFastForward = false;
 
+#if defined(WOPLAY_EMBEDDED_IOS) && TARGET_OS_SIMULATOR
+    const bool smoke = std::getenv("WOPLAY_SMOKE_ROM") != nullptr;
+    unsigned smokeFrame = 0;
+#endif
     while (g_running)
     {
 #ifdef __SWITCH__
@@ -2760,8 +2815,38 @@ int main(int argc, char *argv[])
         }
 
         ProcessEvents();
+#ifdef WOPLAY_EMBEDDED_IOS
+        if (backgrounded) { SDL_Delay(25); continue; }
+#endif
         HandleInput();
         if(g_running)Render();
+#if defined(WOPLAY_EMBEDDED_IOS) && TARGET_OS_SIMULATOR
+        if (smoke && !g_lastFrame.data.empty()) {
+            ++smokeFrame;
+            if (smokeFrame == 8) {
+                SDL_Event pause{};
+                pause.type = SDL_FINGERDOWN;
+                pause.tfinger.x = .5f;
+                pause.tfinger.y = .075f;
+                SDL_PushEvent(&pause);
+            }
+            if (smokeFrame == 25 || smokeFrame == 30) {
+                try {
+                    if (!g_menuOpen) throw std::runtime_error("Touch pause did not open the core menu");
+                    if (smokeFrame == 25) woplay_menu::checkIosMenu();
+                    else {
+                        RunWoPlayState({woplay_host::StateOperation::Load,woplay_host::StateGroup::Manual,1});
+                        if (g_menuOpen) throw std::runtime_error("Could not resume saved game");
+                        g_running = false;
+                    }
+                } catch (const std::exception& error) {
+                    woplayError = error.what();
+                    std::fprintf(stderr,"iOS menu test: %s\n",error.what());
+                    g_running = false;
+                }
+            }
+        }
+#endif
     }
 
     LOG_INFO("HOME", "Starting cleanup...");
