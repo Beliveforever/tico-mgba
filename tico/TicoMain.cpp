@@ -2835,6 +2835,8 @@ int main(int argc, char *argv[])
                     if (!g_menuOpen) throw std::runtime_error("Touch pause did not open the core menu");
                     if (smokeFrame == 25) woplay_menu::checkIosMenu();
                     else {
+                        if (!g_chain || g_chain->PresetPath() != woplay_host::configuredShaderPath())
+                            throw std::runtime_error("Configured shader did not reach the renderer");
                         RunWoPlayState({woplay_host::StateOperation::Load,woplay_host::StateGroup::Manual,1});
                         if (g_menuOpen) throw std::runtime_error("Could not resume saved game");
                         g_running = false;

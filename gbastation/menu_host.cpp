@@ -754,7 +754,13 @@ void checkIosMenu() {
             std::string(value)=="3", "Core option did not reach mGBA");
     a.setDisplaySetting("mode","integer");
     require(woplay_host::displayGeometry().mode=="integer", "Display geometry failed");
-    require(!a.shaderPresets().empty() && a.multiplayer, "Missing shader or multiplayer menu");
+    const auto presets = a.shaderPresets();
+    const auto lcd = std::find_if(presets.begin(),presets.end(),[](const auto& preset) {
+        return fs::u8path(preset.second).filename() == "lcd.slangp";
+    });
+    require(lcd != presets.end() && a.multiplayer, "Missing LCD preset or multiplayer menu");
+    a.setShaderPreset(lcd->second);
+    require(!a.shaderPresetPath().empty(), "LCD preset selection was not saved");
     a.command(menus::CoreCommand::SaveState,menus::SlotGroup::Manual,1);
 }
 #endif
