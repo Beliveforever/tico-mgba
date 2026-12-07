@@ -135,6 +135,8 @@ public:
     const std::vector<Cheat> &GetCheats() const { return m_cheats; }
     void ToggleCheat(size_t index);
     static std::vector<Cheat> ReadCheats(const std::string& path);
+    std::string CheatFormatExamples() const;
+    void ValidateCheat(Cheat& cheat) const;
     void OpenCheats(const std::string& path);
     void SaveCheats(std::vector<Cheat> entries);
     struct WorkRam {

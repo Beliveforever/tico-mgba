@@ -16,6 +16,7 @@
 #include "TicoUtils.h"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <json.hpp>
 #include <SDL.h>
 #include <SDL_mixer.h>
@@ -1298,7 +1299,11 @@ extern "C" {
 // merge every cheat into one set and leave breakpoints behind, which freezes
 // games combining cheats that share a master code.
 int tico_add_cheat_set(const char *name, const char *const *lines, int nLines, bool enabled, int type);
+bool tico_validate_cheat_set(const char* const* lines, int nLines, int type);
 void tico_cheat_reset(void);
+#ifdef WOPLAY_GENESIS
+bool tico_validate_genesis_cheat(const char* code);
+#endif
 }
 
 // sdmc:/tico/cheats/gba/<game><extension>
@@ -1321,6 +1326,35 @@ std::string TicoCore::CheatFilePath(const char *extension) const
 // lines are directives ("!GSAv1"/"!PARv3" pick the codec, "!disabled" is
 // ignored since every cheat starts off).
 namespace {
+struct InvalidCheatFormat : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+std::string invalidCheatMessage(const std::string& examples,bool flashcart=false){
+    return std::string(flashcart?"烧录卡格式不兼容。":"")+"金手指代码格式不对，示例 "+
+           examples.substr(0,examples.find(" / "));
+}
+
+std::size_t cheatNumber(std::string_view text) {
+    if(text.empty())throw InvalidCheatFormat("Invalid cheat number");
+    std::size_t value=0;
+    const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
+    if(parsed.ec!=std::errc{}||parsed.ptr!=text.data()+text.size()||value>4096)
+        throw InvalidCheatFormat("Invalid cheat number");
+    return value;
+}
+
+#ifdef WOPLAY_GBA_LINK
+int gbaCheatType(const TicoCore::Cheat& cheat,bool gba){
+    if(!gba)return 0;
+    for(const auto& directive:cheat.directives){
+        if(directive.rfind("!GSAv1",0)==0)return 2;
+        if(directive.rfind("!PARv3",0)==0)return 3;
+    }
+    return 0;
+}
+#endif
+
 std::vector<std::string> splitCheatCodes(const std::string& content)
 {
     std::string lines=content;
@@ -1339,19 +1373,24 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
 {
     const auto source=std::filesystem::u8path(path);
     std::ifstream file(source,std::ios::binary);
-    if(!file)return {};
+    if(!file)throw std::runtime_error("无法读取金手指文件");
     const auto length=std::filesystem::file_size(source);
     if(length>2*1024*1024)throw std::runtime_error("Cheat file exceeds 2 MiB");
     std::vector<Cheat> entries;
     std::map<std::string,std::string> records;
     Cheat current;
-    bool have=false,retroArch=false,other=false;
+    bool have=false,retroArch=false,firstLine=true;
 #ifdef WOPLAY_PSP
     bool cwCheat=false;
 #endif
     for(std::string line;std::getline(file,line);){
+        if(firstLine && line.compare(0,3,"\xEF\xBB\xBF")==0)line.erase(0,3);
+        firstLine=false;
         const auto text=TicoUtils::Trim(line);
         if(text.empty())continue;
+        if(text.front()=='[' && text.back()==']')
+            throw InvalidCheatFormat("检测到烧录卡或 INI 金手指文件");
+        if(text.rfind("//",0)==0||text.front()==';')continue;
 #ifdef WOPLAY_PSP
         if(text.rfind("_S ",0)==0 || text.rfind("_G ",0)==0){cwCheat=true;continue;}
         if(text.rfind("//",0)==0 || text[0]==';' || (cwCheat && text[0]=='#'))continue;
@@ -1370,8 +1409,6 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
         }else if(text[0]=='!'){
             if(have && text=="!WoPlayPinned")current.pinned=true;
             else if(have && text!="!disabled")current.directives.push_back(text);
-        }else if(text[0]=='['){
-            other=true;
         }else if(const auto eq=text.find('=');eq!=std::string::npos&&text.rfind("cheat",0)==0){
             retroArch=true;
             const auto raw=TicoUtils::Trim(text.substr(eq+1));
@@ -1383,25 +1420,31 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
         }
     }
     if(file.bad())throw std::runtime_error("Cannot read cheat file");
-    if(other)throw std::runtime_error("Unsupported cheat file format");
     if(!retroArch){
         if(have)entries.push_back(std::move(current));
         return entries;
     }
     entries.clear();
-    for(std::size_t i=0;i<4096;++i){
-        const auto prefix="cheat"+std::to_string(i);
-        const auto code=records.find(prefix+"_code");
-        if(code==records.end())break;
+    std::map<std::size_t,std::string> matches;
+    for(const auto& [key,value]:records){
+        if(key.size()<=10||key.compare(key.size()-5,5,"_code")!=0)continue;
+        const auto number=cheatNumber(std::string_view(key).substr(5,key.size()-10));
+        if(!matches.emplace(number,key).second)throw InvalidCheatFormat("Duplicate cheat number");
+    }
+    if(const auto declared=records.find("cheats");declared!=records.end()){
+        if(cheatNumber(declared->second)!=matches.size())
+            throw InvalidCheatFormat("金手指条目数量与文件声明不一致");
+    }else if(matches.empty())throw InvalidCheatFormat("文件缺少 cheatN_code");
+    for(const auto& [number,key]:matches){
+        const auto prefix=key.substr(0,key.size()-5);
         Cheat entry;
         entry.name=records[prefix+"_desc"];
-        entry.codes=splitCheatCodes(code->second);
+        entry.codes=splitCheatCodes(records.at(key));
         entry.directives=splitCheatCodes(records[prefix+"_woplay_directives"]);
         entry.pinned=records[prefix+"_woplay_pinned"]=="true";
-        if(entry.name.empty())entry.name="Cheat "+std::to_string(i+1);
+        if(entry.name.empty())entry.name="Cheat "+std::to_string(number+1);
         entries.push_back(std::move(entry));
     }
-    if(entries.empty()&&records["cheats"]!="0")throw std::runtime_error("No valid cheats in file");
     return entries;
 }
 
@@ -1463,16 +1506,18 @@ void TicoCore::SaveCheatSwitches()
 void TicoCore::OpenCheats(const std::string& path)
 {
     if(IsHardcoreActive())return;
-    if(!path.empty()){
-        const auto entries=ReadCheats(path);
-#ifdef WOPLAY_PSP
-        for (const auto& entry : entries)
-            if (!std::all_of(entry.codes.begin(),entry.codes.end(),ValidDiscCheat))
-                throw std::runtime_error("该文件含有未支持的 CWCheat 指令。当前支持 0、1、2 型常量写入。");
-#endif
+    std::vector<Cheat> imported;
+    try{
+        if(!path.empty()){
+            imported=ReadCheats(path);
+            for(auto& entry:imported)ValidateCheat(entry);
+        }
+    }catch(const InvalidCheatFormat& error){
+        const std::string detail=error.what();
+        throw std::runtime_error(invalidCheatMessage(CheatFormatExamples(),detail.find("烧录卡")!=std::string::npos));
     }
     const auto chosen=woplay_host::chooseCheatFile(path);
-    m_cheats=ReadCheats(chosen);
+    m_cheats=path.empty()?ReadCheats(chosen):std::move(imported);
     ApplyCheats();
     RestoreCheatSwitches();
 }
@@ -1621,6 +1666,53 @@ bool TicoCore::ValidNesCheat(std::string& code)
 }
 #endif
 
+std::string TicoCore::CheatFormatExamples() const
+{
+#if defined(WOPLAY_FCEUMM)
+    return "0010:03 / 0010?00:03 / Game Genie SXIOPO / PAR 00001003";
+#elif defined(WOPLAY_SNES9X)
+    return "7E0010:03 / Game Genie C2A0-AD6D / PAR 7E001003";
+#elif defined(WOPLAY_GENESIS)
+    if(TicoConfig::CURRENT_SLUG=="md")return "FF0010:0003 / Game Genie AJBT-AA4Y / PAR";
+    return "C010:03 / Game Genie 123-456-789";
+#elif defined(WOPLAY_PSP)
+    return "CWCheat _L 0x00000010 0x00000003";
+#elif defined(WOPLAY_SATURN)
+    return "Action Replay 36000010 0003";
+#else
+    if(TicoConfig::CURRENT_SLUG!="gba")return "C010:03 / Game Genie 00A-17B-C49 / GameShark 010310C0";
+    return "02000000:01 / CodeBreaker 82000000 0001 / GameShark、PAR 12345678 9ABCDEF0";
+#endif
+}
+
+void TicoCore::ValidateCheat(Cheat& cheat) const
+{
+    bool valid=!cheat.codes.empty();
+#ifdef WOPLAY_GBA_LINK
+    std::vector<const char*> lines;
+    for(const auto& code:cheat.codes){
+        if(code.find_first_not_of("0123456789ABCDEFabcdef:- \t")!=std::string::npos)valid=false;
+        lines.push_back(code.c_str());
+    }
+    valid=valid&&tico_validate_cheat_set(lines.data(),static_cast<int>(lines.size()),
+                                         gbaCheatType(cheat,TicoConfig::CURRENT_SLUG=="gba"));
+#else
+    for(auto& code:cheat.codes){
+#if defined(WOPLAY_FCEUMM)
+        valid=valid&&ValidNesCheat(code);
+#elif defined(WOPLAY_SNES9X)
+        valid=valid&&ValidSnesCheat(code);
+#elif defined(WOPLAY_GENESIS)
+        std::transform(code.begin(),code.end(),code.begin(),[](unsigned char ch){return char(std::toupper(ch));});
+        valid=valid&&tico_validate_genesis_cheat(code.c_str());
+#elif defined(WOPLAY_DISC_CORE)
+        valid=valid&&ValidDiscCheat(code);
+#endif
+    }
+#endif
+    if(!valid)throw InvalidCheatFormat(invalidCheatMessage(CheatFormatExamples()));
+}
+
 void TicoCore::ApplyCheats()
 {
     if (!m_gameLoaded)
@@ -1649,7 +1741,10 @@ void TicoCore::ApplyCheats()
         for (const auto& code : cheat.codes) retro_cheat_set(applied++,true,code.c_str());
 #endif
 #elif defined(WOPLAY_GENESIS)
-        for (const auto& code : cheat.codes) retro_cheat_set(applied++, true, code.c_str());
+        for (auto code : cheat.codes) {
+            std::transform(code.begin(),code.end(),code.begin(),[](unsigned char ch){return char(std::toupper(ch));});
+            if(tico_validate_genesis_cheat(code.c_str()))retro_cheat_set(applied++,true,code.c_str());
+        }
 #elif defined(WOPLAY_SNES9X)
         for (const auto& code : cheat.codes)
             if (ValidSnesCheat(code)) retro_cheat_set(applied++, true, code.c_str());
@@ -1658,15 +1753,7 @@ void TicoCore::ApplyCheats()
             if (ValidNesCheat(code)) retro_cheat_set(applied++, true, code.c_str());
         }
 #else
-        // GBACheatType: 0 autodetect, 2 GameShark, 3 Pro Action Replay
-        int type = 0;
-        for (const std::string &directive : cheat.directives)
-        {
-            if (directive.rfind("!GSAv1", 0) == 0)
-                type = 2;
-            else if (directive.rfind("!PARv3", 0) == 0)
-                type = 3;
-        }
+        const int type=gbaCheatType(cheat,TicoConfig::CURRENT_SLUG=="gba");
         std::vector<const char *> lines;
         for (const std::string &code : cheat.codes)
             lines.push_back(code.c_str());

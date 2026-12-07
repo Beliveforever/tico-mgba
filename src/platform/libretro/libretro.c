@@ -2216,6 +2216,20 @@ void tico_cheat_reset(void) {
 // core. Call tico_cheat_reset() first to clear, then this once per cheat.
 // `type` is a GBACheatType (0 = autodetect). Returns -1 if any line failed to
 // parse, else 0.
+bool tico_validate_cheat_set(const char* const* lines, int nLines, int type) {
+	if (!core || nLines <= 0) return false;
+	struct mCheatDevice* device = core->cheatDevice(core);
+	if (!device) return false;
+	struct mCheatSet* set = device->createSet(device, NULL);
+	if (!set) return false;
+	bool valid = true;
+	for (int i = 0; i < nLines && valid; ++i) {
+		valid = lines[i] && lines[i][0] && mCheatAddLine(set, lines[i], type);
+	}
+	mCheatSetDeinit(set);
+	return valid;
+}
+
 int tico_add_cheat_set(const char* name, const char* const* lines, int nLines, bool enabled, int type) {
 	if (!core) {
 		return -1;

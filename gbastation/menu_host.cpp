@@ -321,6 +321,7 @@ std::string translate(const std::string& key) {
         {"当前值每秒刷新。锁定在游戏运行时持续生效。","Values refresh every second. Frozen values persist during play."},
         {"上一级","Parent folder"}, {"此目录没有金手指文件","No cheat files in this folder"},
         {"切换金手指文件","Switch cheat file"},
+        {"可导入 .cht 和 .cheats。代码按当前机种填写，例如","Import .cht or .cheats files. Use codes for this system, such as"},
         {"此目录没有 PNG 遮罩图片","No PNG overlays in this folder"},
         {"添加金手指","Add cheat"}, {"打开","Open"}, {"关闭","Close"}, {"应用","Apply"},
         {"当前游戏没有可搜索的内存","No searchable game RAM"},
@@ -597,6 +598,12 @@ bool initialize(std::function<void()> settingsChanged) {
                 return true;
             }catch(const std::exception& error){notify(error.what());return false;}
         };
+#ifdef WOPLAY_SHADER_WORKSPACE
+        actions.cheatFormatHint=[]{
+            if(!running)return std::string{};
+            return translate("可导入 .cht 和 .cheats。代码按当前机种填写，例如")+" "+running->CheatFormatExamples();
+        };
+#endif
         actions.editCheat=[](int index,const std::string& name,const std::string& codes){
             try{
                 if(!running||running->IsHardcoreActive())return false;
@@ -609,25 +616,6 @@ bool initialize(std::function<void()> settingsChanged) {
                 std::vector<std::string> lines;
                 for(std::string line;std::getline(stream,line);){
                     line=TicoUtils::Trim(line);
-#ifdef WOPLAY_DISC_CORE
-                    if (!line.empty() && !running->ValidDiscCheat(line))
-                        throw std::runtime_error(
-#ifdef WOPLAY_PSP
-                            "请输入 CWCheat 常量写入代码（0、1、2 型），例如 _L 0x00000010 0x00000003"
-#else
-                            "请输入土星 Action Replay 代码，例如 36000010 0003"
-#endif
-                        );
-#elif defined(WOPLAY_SNES9X)
-                    if (!line.empty() && !running->ValidSnesCheat(line))
-                        throw std::runtime_error("请输入 SNES Game Genie 或 PAR 代码，例如 7E0010:03");
-#elif defined(WOPLAY_FCEUMM)
-                    if (!line.empty() && !running->ValidNesCheat(line))
-                        throw std::runtime_error("请输入 NES 原始码（如 0010:03）、Game Genie 或 Pro Action Replay 代码");
-#else
-                    if(line.find_first_not_of("0123456789ABCDEFabcdef:- \t")!=std::string::npos)
-                        throw std::runtime_error("金手指内容应为十六进制代码");
-#endif
                     if(!line.empty())lines.push_back(std::move(line));
                 }
                 if(lines.empty())throw std::runtime_error("请输入金手指内容");
@@ -635,6 +623,7 @@ bool initialize(std::function<void()> settingsChanged) {
                 if(index<0){index=static_cast<int>(entries.size());entries.emplace_back();}
                 auto& entry=entries.at(index);
                 entry.name=title;entry.codes=std::move(lines);
+                running->ValidateCheat(entry);
                 running->SaveCheats(std::move(entries));
                 return true;
             }catch(const std::exception& error){notify(error.what());return false;}
