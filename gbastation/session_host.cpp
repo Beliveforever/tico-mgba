@@ -173,6 +173,7 @@ bool initialize(int argc, char**) {
     if (where == request.end() || !where->is_object() || where->value("core", "") != WOPLAY_CORE_ID)
         return false;
     launch = std::move(current);
+    launch->moduleLease = emulation::lockModule(root, WOPLAY_CORE_ID, false);
     const auto& saved = launch->request;
     const auto& host = saved.at("host");
     if (host.at("version") != 1) throw std::runtime_error("Unsupported WoPlay core session");
