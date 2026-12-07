@@ -2209,51 +2209,40 @@ void tico_cheat_reset(void) {
 	}
 }
 
-// tico: add each named cheat as its OWN cheat set, so every cheat gets its own
-// independent autodetect/codec and hook state (like desktop mGBA), instead of
-// piling all codes into a single shared set as retro_cheat_set does. That single
-// shared set is what lets one mis-decoded cheat corrupt the others and hang the
-// core. Call tico_cheat_reset() first to clear, then this once per cheat.
-// `type` is a GBACheatType (0 = autodetect). Returns -1 if any line failed to
-// parse, else 0.
-bool tico_validate_cheat_set(const char* const* lines, int nLines, int type) {
-	if (!core || nLines <= 0) return false;
-	struct mCheatDevice* device = core->cheatDevice(core);
-	if (!device) return false;
-	struct mCheatSet* set = device->createSet(device, NULL);
-	if (!set) return false;
-	bool valid = true;
-	for (int i = 0; i < nLines && valid; ++i) {
-		valid = lines[i] && lines[i][0] && mCheatAddLine(set, lines[i], type);
+static struct mCheatSet* tico_parse_cheat_set(struct mCheatDevice* device, const char* name,
+        const char* const* lines, int nLines, const char* directive) {
+	if (!device || nLines <= 0) return NULL;
+	struct mCheatSet* set = device->createSet(device, name);
+	if (!set) return NULL;
+	if (directive && set->parseDirectives) {
+		struct StringList directives;
+		StringListInit(&directives, 1);
+		*StringListAppend(&directives) = (char*) directive;
+		set->parseDirectives(set, &directives);
+		StringListDeinit(&directives);
 	}
-	mCheatSetDeinit(set);
-	return valid;
+	for (int i = 0; i < nLines; ++i) {
+		if (!lines[i] || !lines[i][0] || !mCheatAddLine(set, lines[i], 0)) {
+			mCheatSetDeinit(set);
+			return NULL;
+		}
+	}
+	return set;
 }
 
-int tico_add_cheat_set(const char* name, const char* const* lines, int nLines, bool enabled, int type) {
-	if (!core) {
-		return -1;
-	}
-	struct mCheatDevice* device = core->cheatDevice(core);
-	if (!device) {
-		return -1;
-	}
-	struct mCheatSet* set = device->createSet(device, name);
-	if (!set) {
-		return -1;
-	}
-	mCheatAddSet(device, set);
-	int result = 0;
-	int i;
-	for (i = 0; i < nLines; ++i) {
-		if (!lines[i] || !lines[i][0]) {
-			continue;
-		}
-		if (!mCheatAddLine(set, lines[i], type)) {
-			result = -1;
-		}
-	}
-	set->enabled = enabled;
+bool tico_validate_cheat_set(const char* const* lines, int nLines, const char* directive) {
+	struct mCheatDevice* device = core ? core->cheatDevice(core) : NULL;
+	struct mCheatSet* set = tico_parse_cheat_set(device, NULL, lines, nLines, directive);
+	if (!set) return false;
+	mCheatSetDeinit(set);
+	return true;
+}
+
+// Keep each named cheat in its own set, with independent codec and hook state.
+int tico_add_cheat_set(const char* name, const char* const* lines, int nLines, const char* directive) {
+	struct mCheatDevice* device = core ? core->cheatDevice(core) : NULL;
+	struct mCheatSet* set = tico_parse_cheat_set(device, name, lines, nLines, directive);
+	if (!set) return -1;
 
 #ifdef M_CORE_GBA
 	// tico: if this cheat installs a hook at an address ALREADY hooked by another
@@ -2270,10 +2259,9 @@ int tico_add_cheat_set(const char* name, const char* const* lines, int nLines, b
 			size_t j;
 			for (j = 0; j < nSets; ++j) {
 				struct GBACheatSet* other = (struct GBACheatSet*) *mCheatSetsGetPointer(&device->cheats, j);
-				if (other != gset && other->hook && other->hook != gset->hook
+				if (other->hook && other->hook != gset->hook
 				    && other->hook->address == gset->hook->address) {
-					// The freshly-created hook hasn't been installed yet (refresh
-					// runs below), so just drop it and adopt the shared one.
+					// Adopt the shared hook before installing this set.
 					--gset->hook->refs;
 					if (gset->hook->refs == 0) {
 						free(gset->hook);
@@ -2287,10 +2275,8 @@ int tico_add_cheat_set(const char* name, const char* const* lines, int nLines, b
 	}
 #endif
 
-	if (set->refresh) {
-		set->refresh(set, device);
-	}
-	return result;
+	mCheatAddSet(device, set);
+	return 0;
 }
 
 unsigned retro_get_region(void) {

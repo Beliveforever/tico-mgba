@@ -581,7 +581,10 @@ bool initialize(std::function<void()> settingsChanged) {
                 }
             return entries;
         };
-        actions.toggleCheat = [](int index) { if (running) running->ToggleCheat(index); };
+        actions.toggleCheat = [](int index) {
+            try { if (running) running->ToggleCheat(index); }
+            catch (const std::exception& error) { notify(error.what()); }
+        };
         actions.cheatFile=[]{
             if(!running||running->IsHardcoreActive())return std::string{};
             const auto file=woplay_host::cheatsFile(".cheats");

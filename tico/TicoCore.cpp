@@ -1298,8 +1298,8 @@ extern "C" {
 // restores the ROM bytes hooks patched. retro_cheat_set/retro_cheat_reset
 // merge every cheat into one set and leave breakpoints behind, which freezes
 // games combining cheats that share a master code.
-int tico_add_cheat_set(const char *name, const char *const *lines, int nLines, bool enabled, int type);
-bool tico_validate_cheat_set(const char* const* lines, int nLines, int type);
+int tico_add_cheat_set(const char* name, const char* const* lines, int nLines, const char* directive);
+bool tico_validate_cheat_set(const char* const* lines, int nLines, const char* directive);
 void tico_cheat_reset(void);
 #ifdef WOPLAY_GENESIS
 bool tico_validate_genesis_cheat(const char* code);
@@ -1345,13 +1345,44 @@ std::size_t cheatNumber(std::string_view text) {
 }
 
 #ifdef WOPLAY_GBA_LINK
-int gbaCheatType(const TicoCore::Cheat& cheat,bool gba){
-    if(!gba)return 0;
-    for(const auto& directive:cheat.directives){
-        if(directive.rfind("!GSAv1",0)==0)return 2;
-        if(directive.rfind("!PARv3",0)==0)return 3;
+bool isGbaCheatDirective(std::string_view line) {
+    return line=="!GSAv1" || line=="!GSAv1 raw" ||
+           line=="!PARv3" || line=="!PARv3 raw";
+}
+
+const char* gbaCheatDirective(const TicoCore::Cheat& cheat) {
+    if (TicoConfig::CURRENT_SLUG!="gba") return nullptr;
+    const auto found=std::find_if(cheat.directives.rbegin(),cheat.directives.rend(),isGbaCheatDirective);
+    return found==cheat.directives.rend()?nullptr:found->c_str()+1;
+}
+
+std::vector<std::string> gbaCheatLines(const std::vector<std::string>& codes) {
+    const auto hex=[](std::string_view digits) {
+        return std::all_of(digits.begin(),digits.end(),[](unsigned char ch){return std::isxdigit(ch);});
+    };
+    std::vector<std::string> lines;
+    for (auto code:codes) {
+        // A plus can separate the two words of a code or consecutive codes.
+        std::replace(code.begin(),code.end(),'+',' ');
+        std::istringstream input(code);
+        for (std::string word; input>>word;) {
+            const auto width=word.size();
+            if ((width==11 || width==13 || width==17) && word[8]==':') {
+                const std::string_view raw(word);
+                if (!hex(raw.substr(0,8)) || !hex(raw.substr(9))) return {};
+            } else if (width==8 && hex(word)) {
+                std::string operand;
+                if (!(input>>operand) || (operand.size()!=4 && operand.size()!=8) || !hex(operand)) return {};
+                word+=' ';
+                word+=operand;
+            } else {
+                if ((width!=12 && width!=16) || !hex(word)) return {};
+                word.insert(8,1,' ');
+            }
+            lines.push_back(std::move(word));
+        }
     }
-    return 0;
+    return lines;
 }
 #endif
 
@@ -1380,6 +1411,10 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
     std::map<std::string,std::string> records;
     Cheat current;
     bool have=false,retroArch=false,firstLine=true;
+#ifdef WOPLAY_GBA_LINK
+    const bool gba=TicoConfig::CURRENT_SLUG=="gba";
+    std::string nextDirective;
+#endif
 #ifdef WOPLAY_PSP
     bool cwCheat=false;
 #endif
@@ -1405,8 +1440,22 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
             if(have)entries.push_back(std::move(current));
             current=Cheat{};
             current.name=TicoUtils::Trim(text.substr(1));
+#ifdef WOPLAY_GBA_LINK
+            if (!nextDirective.empty()) {
+                current.directives.push_back(std::move(nextDirective));
+                nextDirective.clear();
+            }
+#endif
             have=true;
         }else if(text[0]=='!'){
+#ifdef WOPLAY_GBA_LINK
+            // Desktop mGBA writes the codec before the header. WoPlay also
+            // accepts codec directives directly below the header.
+            if (gba && isGbaCheatDirective(text) && (!have || !current.codes.empty())) {
+                nextDirective=text;
+                continue;
+            }
+#endif
             if(have && text=="!WoPlayPinned")current.pinned=true;
             else if(have && text!="!disabled")current.directives.push_back(text);
         }else if(const auto eq=text.find('=');eq!=std::string::npos&&text.rfind("cheat",0)==0){
@@ -1415,7 +1464,16 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
             const auto parsed=nlohmann::json::parse(raw,nullptr,false);
             records[TicoUtils::Trim(text.substr(0,eq))]=parsed.is_string()?parsed.get<std::string>():raw;
         }else if(!retroArch){
-            if(!have){current.name="Cheat";have=true;}
+            if(!have){
+                current.name="Cheat";
+#ifdef WOPLAY_GBA_LINK
+                if (!nextDirective.empty()) {
+                    current.directives.push_back(std::move(nextDirective));
+                    nextDirective.clear();
+                }
+#endif
+                have=true;
+            }
             current.codes.push_back(text);
         }
     }
@@ -1439,6 +1497,13 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
         const auto prefix=key.substr(0,key.size()-5);
         Cheat entry;
         entry.name=records[prefix+"_desc"];
+#ifdef WOPLAY_GBA_LINK
+        if (gba) {
+            const auto& code=records.at(key);
+            entry.codes=gbaCheatLines({code});
+            if (entry.codes.empty() && !code.empty()) entry.codes.push_back(code);
+        } else
+#endif
         entry.codes=splitCheatCodes(records.at(key));
         entry.directives=splitCheatCodes(records[prefix+"_woplay_directives"]);
         entry.pinned=records[prefix+"_woplay_pinned"]=="true";
@@ -1689,13 +1754,17 @@ void TicoCore::ValidateCheat(Cheat& cheat) const
 {
     bool valid=!cheat.codes.empty();
 #ifdef WOPLAY_GBA_LINK
+    if (TicoConfig::CURRENT_SLUG=="gba") {
+        auto normalized=gbaCheatLines(cheat.codes);
+        if (normalized.empty()) throw InvalidCheatFormat(invalidCheatMessage(CheatFormatExamples()));
+        cheat.codes=std::move(normalized);
+    }
     std::vector<const char*> lines;
     for(const auto& code:cheat.codes){
         if(code.find_first_not_of("0123456789ABCDEFabcdef:- \t")!=std::string::npos)valid=false;
         lines.push_back(code.c_str());
     }
-    valid=valid&&tico_validate_cheat_set(lines.data(),static_cast<int>(lines.size()),
-                                         gbaCheatType(cheat,TicoConfig::CURRENT_SLUG=="gba"));
+    valid=valid&&tico_validate_cheat_set(lines.data(),static_cast<int>(lines.size()),gbaCheatDirective(cheat));
 #else
     for(auto& code:cheat.codes){
 #if defined(WOPLAY_FCEUMM)
@@ -1753,13 +1822,16 @@ void TicoCore::ApplyCheats()
             if (ValidNesCheat(code)) retro_cheat_set(applied++, true, code.c_str());
         }
 #else
-        const int type=gbaCheatType(cheat,TicoConfig::CURRENT_SLUG=="gba");
+        const bool gba=TicoConfig::CURRENT_SLUG=="gba";
+        const auto normalized=gba?gbaCheatLines(cheat.codes):std::vector<std::string>{};
+        const auto& codes=gba?normalized:cheat.codes;
         std::vector<const char *> lines;
-        for (const std::string &code : cheat.codes)
+        for (const auto& code:codes)
             lines.push_back(code.c_str());
-        const int result = tico_add_cheat_set(cheat.name.c_str(), lines.data(), (int)lines.size(), true, type);
-        tico_debug_log("CHEATS: '%s' type %d -> %d", cheat.name.c_str(), type, result);
-        ++applied;
+        const int result=tico_add_cheat_set(cheat.name.c_str(),lines.data(),static_cast<int>(lines.size()),
+                                           gbaCheatDirective(cheat));
+        tico_debug_log("CHEATS: '%s' -> %d",cheat.name.c_str(),result);
+        if (result==0) ++applied;
 #endif
     }
     if (applied > 0)
@@ -1772,6 +1844,9 @@ void TicoCore::ToggleCheat(size_t index)
 {
     if (index >= m_cheats.size() || IsHardcoreActive())
         return;
+#ifdef WOPLAY_GBA_LINK
+    if (!m_cheats[index].enabled && TicoConfig::CURRENT_SLUG=="gba") ValidateCheat(m_cheats[index]);
+#endif
     m_cheats[index].enabled = !m_cheats[index].enabled;
     ApplyCheats();
     SaveCheatSwitches();
