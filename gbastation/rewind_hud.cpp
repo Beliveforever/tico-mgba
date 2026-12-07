@@ -13,7 +13,7 @@ using namespace gbastation;
 using ui::Rect;
 constexpr ImU32 Ink = IM_COL32(248,248,248,255);
 constexpr ImU32 Subtle = IM_COL32(207,207,207,255);
-constexpr ImU32 Highlight = IM_COL32_WHITE;
+constexpr ImU32 Highlight = IM_COL32(255,178,86,255);
 
 void triangle(ImDrawList& draw, ImVec2 center, float radius, ImVec2 direction, ImU32 color) {
     const ImVec2 normal{-direction.y,direction.x};

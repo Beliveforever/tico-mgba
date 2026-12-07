@@ -150,6 +150,7 @@
     "settings_mgba_section_vibration": "Vibration",
     "settings_mgba_sgb_borders": "SGB Borders",
     "settings_mgba_skip_bios_intro": "Skip BIOS Intro",
+    "settings_mgba_solar_help": "Light for solar cartridges such as Boktai. Select 0 (darkest) through 10 (brightest).",
     "settings_mgba_solar_sensor": "Solar Sensor",
     "settings_mgba_tab_audio": "Audio",
     "settings_mgba_tab_av": "Audio & Video",

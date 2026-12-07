@@ -54,14 +54,19 @@ void setup(Socket fd){
 struct Room::State{
     Socket listener=invalid;
     std::array<Peer,4> peers;
-    bool accepting=false;
+    Socket discovery=invalid;
+    std::chrono::steady_clock::time_point queried{};
+    std::vector<NearbyRoom> rooms;
+    uint32_t generation=0;
+    bool discoveryTried=false;
+    std::vector<std::string> heard;
     State(){
 #ifdef _WIN32
         WSADATA data;
         if(WSAStartup(MAKEWORD(2,2),&data))throw std::runtime_error("无法初始化网络");
 #endif
     }
-    ~State(){closeSocket(listener);for(auto& p:peers)closeSocket(p.fd);
+    ~State(){closeSocket(discovery);closeSocket(listener);for(auto& p:peers)closeSocket(p.fd);
 #ifdef _WIN32
         WSACleanup();
 #endif
@@ -74,6 +79,67 @@ void Room::host(){
     sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(port);addr.sin_addr.s_addr=htonl(INADDR_ANY);
     if(fd==invalid||!nonblock(fd)||bind(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))||listen(fd,3))
         throw std::runtime_error("创建失败，请检查房间端口是否已占用");
+}
+// Each scan asks using an ephemeral UDP port. TCP remains the authority for admission.
+namespace {
+constexpr char discoveryTag[]="WoPlay/mGBA/1 ";
+Socket discoverySocket(bool server){
+    auto fd=socket(AF_INET,SOCK_DGRAM,0);
+    if(fd==invalid)return invalid;
+    int on=1;
+    sockaddr_in local{};local.sin_family=AF_INET;local.sin_port=htons(server?port:0);
+    if(!nonblock(fd)||setsockopt(fd,SOL_SOCKET,SO_BROADCAST,reinterpret_cast<const char*>(&on),sizeof(on))||
+       bind(fd,reinterpret_cast<sockaddr*>(&local),sizeof(local))){closeSocket(fd);return invalid;}
+    return fd;
+}
+}
+void Room::advertise(const std::string& metadata){
+    auto& s=*state_;
+    if(!s.discoveryTried){s.discoveryTried=true;s.discovery=discoverySocket(true);}
+    if(s.discovery==invalid)return;
+    for(int i=0;i<8;++i){
+        char buffer[80];sockaddr_in peer{};SockLen len=sizeof(peer);
+        int n=recvfrom(s.discovery,buffer,sizeof(buffer),0,reinterpret_cast<sockaddr*>(&peer),&len);
+        if(n<=0)break;
+        std::string query(buffer,n);
+        if(query.rfind(discoveryTag,0)!=0||query.size()<=sizeof(discoveryTag)-1||
+           query.find_first_not_of("0123456789",sizeof(discoveryTag)-1)!=std::string::npos)continue;
+        const auto reply=query+" "+metadata;
+        sendto(s.discovery,reply.data(),int(reply.size()),0,reinterpret_cast<sockaddr*>(&peer),len);
+    }
+}
+std::vector<NearbyRoom> Room::discover(bool refresh){
+    auto& s=*state_;
+    if(s.discovery==invalid)s.discovery=discoverySocket(false);
+    if(s.discovery==invalid)throw std::runtime_error("无法搜索局域网房间，仍可手动连接");
+    const auto now=std::chrono::steady_clock::now();
+    bool expired=now-s.queried>std::chrono::seconds(4);
+    if(refresh||expired){
+        // Age out missing hosts after a complete scan while keeping selection stable between frames.
+        if(refresh)s.rooms.clear();
+        else s.rooms.erase(std::remove_if(s.rooms.begin(),s.rooms.end(),[&](const auto& r){return std::find(s.heard.begin(),s.heard.end(),r.address)==s.heard.end();}),s.rooms.end());
+        s.heard.clear();
+        s.queried=now;++s.generation;
+        auto query=std::string(discoveryTag)+std::to_string(s.generation);
+        for(auto target:{uint32_t(INADDR_BROADCAST),uint32_t(INADDR_LOOPBACK)}){
+            sockaddr_in dst{};dst.sin_family=AF_INET;dst.sin_port=htons(port);dst.sin_addr.s_addr=htonl(target);
+            sendto(s.discovery,query.data(),int(query.size()),0,reinterpret_cast<sockaddr*>(&dst),sizeof(dst));
+        }
+    }
+    const auto prefix=std::string(discoveryTag)+std::to_string(s.generation)+" ";
+    for(int i=0;i<32;++i){
+        char buffer[1400];sockaddr_in peer{};SockLen len=sizeof(peer);
+        int n=recvfrom(s.discovery,buffer,sizeof(buffer),0,reinterpret_cast<sockaddr*>(&peer),&len);
+        if(n<=0)break;
+        std::string packet(buffer,n);
+        if(packet.rfind(prefix,0)!=0)continue;
+        const auto address=std::string(inet_ntoa(peer.sin_addr))+":"+std::to_string(port);
+        auto it=std::find_if(s.rooms.begin(),s.rooms.end(),[&](const auto& room){return room.address==address;});
+        NearbyRoom room{address,packet.substr(prefix.size()),int(std::chrono::duration_cast<std::chrono::milliseconds>(now-s.queried).count())};
+        if(s.heard.size()<64)s.heard.push_back(address);
+        if(it!=s.rooms.end())*it=room;else if(s.rooms.size()<32)s.rooms.push_back(room);
+    }
+    return s.rooms;
 }
 std::string Room::address()const{
     char host[256]{};

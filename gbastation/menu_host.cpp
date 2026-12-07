@@ -1,10 +1,21 @@
+#include "core_identity.hpp"
 #include <SDL.h>
 #include "menu_host.hpp"
+#ifdef WOPLAY_SATURN
+#include "saturn_discs.h"
+#endif
 #include "link_play.hpp"
+#ifdef WOPLAY_SHADER_WORKSPACE
+#include "shader_workspace.hpp"
+#endif
 #include "menu_effects.hpp"
 #include "session_host.hpp"
 #include "session_data.hpp"
 #include "TicoCore.h"
+#include "TicoSlang.h"
+#include "overlay_submission.hpp"
+#include "TicoSafeFile.h"
+#include "woplay/emulation/local_profiles.hpp"
 #include "TicoUtils.h"
 #include "TicoVulkan.h"
 #include "woplay/menus/core_menu.hpp"
@@ -33,7 +44,7 @@ namespace fs = std::filesystem;
 class VulkanTextures final : public rendering::RenderBackend {
 public:
     rendering::GraphicsApi api() const noexcept override { return rendering::GraphicsApi::Vulkan; }
-    const char* name() const noexcept override { return "mGBA Vulkan"; }
+    const char* name() const noexcept override { return WOPLAY_CORE_NAME " Vulkan"; }
     bool initialize(void*, ImGuiContext&) override { return isReady(); }
     bool isReady() const noexcept override { return TicoVulkan::Ctx().device != VK_NULL_HANDLE; }
     bool beginFrame(const rendering::FrameInfo&) override { return false; }
@@ -77,6 +88,9 @@ rendering::TextureHandle focusGradient, gameIcon, playerAvatar, overlayTexture, 
 std::future<resources::Image> pauseBackgroundDecode;
 ui::ImageRegion pauseBackground;
 std::string overlayFile;
+std::map<std::string,rendering::TextureHandle> overlayThumbs;
+std::future<void> submission;
+std::future<std::pair<std::string,resources::Image>> pendingThumbnail;
 std::optional<woplay_host::StateRequest> pendingState;
 using woplay_host::StateGroup;
 using woplay_host::StateOperation;
@@ -172,15 +186,70 @@ void runCommand(menus::CoreCommand command, menus::SlotGroup group, int slot) {
 
 std::vector<std::pair<std::string,std::string>> overlays() {
     std::vector<std::pair<std::string,std::string>> result{{"未选择",""}};
-    for (const auto& file : emulation::listDisplayAssets(woplay_host::module(),woplay_host::directory("root"),"overlays"))
-        result.emplace_back(file.filename().string(),file.string());
+    const auto base=fs::u8path(woplay_host::directory("overlays"));
+    const auto system=woplay_host::platform();
+    for (const auto& file : emulation::listDisplayAssets(woplay_host::module(),woplay_host::directory("root"),"overlays")) {
+        const auto rel=file.lexically_relative(base);
+        if (!system.empty() && !rel.empty() && *rel.begin()!="..") {
+            bool matches=false;
+            for (const auto& part:rel.parent_path()) {
+                auto folder=part.u8string();
+                std::transform(folder.begin(),folder.end(),folder.begin(),[](unsigned char c){return std::tolower(c);});
+                if(folder.rfind(system,0)==0 && (folder.size()==system.size() ||
+                    !std::isalnum(static_cast<unsigned char>(folder[system.size()]))))matches=true;
+            }
+            if(!matches && *rel.begin()=="community"){
+                const auto cfg=overlay_config::read(file);
+                matches=cfg.is_object() && cfg.contains("system") && cfg["system"]==system;
+            }
+            if (!matches) continue;
+        }
+        result.emplace_back(file.filename().u8string(),file.generic_u8string());
+    }
     return result;
+}
+
+struct ShaderStack {
+    std::vector<std::string> layers;
+    fs::path original;
+};
+
+ShaderStack shaderStack(const fs::path& file) {
+    if(file.empty())return {};
+    ShaderStack stack{{file.generic_u8string()},file};
+    std::ifstream in(file);
+    std::string header;
+    if(!std::getline(in,header) || header.rfind("#woplay-layers ",0)!=0)return stack;
+    auto meta=emulation::Json::parse(header.substr(15),nullptr,false);
+    if(!meta.is_object() || !meta.contains("layers") || !meta["layers"].is_array())return stack;
+    std::vector<std::string> layers;
+    for(const auto& layer:meta["layers"]){
+        if(!layer.is_string())return stack;
+        layers.push_back((file.parent_path()/fs::u8path(layer.get<std::string>())).lexically_normal().generic_u8string());
+    }
+    if(!layers.empty())stack.layers=std::move(layers);
+    const auto rel=file.lexically_relative(fs::u8path(woplay_host::directory("shaders")));
+    if(!rel.empty() && *rel.begin()=="drafts" && meta.contains("original") && meta["original"].is_string())
+        stack.original=(file.parent_path()/fs::u8path(meta["original"].get<std::string>())).lexically_normal();
+    return stack;
 }
 
 std::vector<std::pair<std::string,std::string>> presets() {
     std::vector<std::pair<std::string,std::string>> result{{"关闭", ""}};
-    for (const auto& file : emulation::listDisplayAssets(woplay_host::module(),woplay_host::directory("root"),"shaders"))
-        result.emplace_back(file.stem().string(),file.string());
+    const auto& module=woplay_host::module();
+    const auto downloads=fs::u8path(woplay_host::directory("shaders"));
+    for (const auto& file:emulation::listDisplayAssets(module,woplay_host::directory("root"),"shaders")) {
+        auto rel=file.lexically_relative(downloads);
+        std::string label;
+        if(rel.empty() || *rel.begin()=="..") label="内置滤镜/"+file.stem().u8string();
+        else if (*rel.begin()=="drafts") continue;
+        else if (*rel.begin()=="presets") {
+            const auto parent=rel.parent_path();
+            if(parent!="presets" && parent!="presets/vulkan")continue;
+            label="预设滤镜/"+file.stem().u8string();
+        } else label="下载滤镜/"+rel.generic_u8string();
+        result.emplace_back(label,file.generic_u8string());
+    }
     return result;
 }
 }
@@ -199,6 +268,9 @@ std::string translate(const std::string& key) {
         {"读取存档进度","Load a save state"}, {"修改游戏数据","Modify game data"},
         {"显示与渲染设置","Display and rendering"}, {"控制器映射","Controller mapping"},
         {"模拟器配置","Emulator configuration"},
+        {"当前滤镜","Current filters"},{"滤镜文件","Filter files"},{"预设滤镜","Saved presets"},{"下载滤镜","Downloaded filters"},
+        {"内置滤镜","Built-in filters"},{"保存到原文件","Save to original file"},{"保存为预设","Save as preset"},
+        {"滤镜已保存","Filter saved"},{"已叠加滤镜","Layer added"},
         {"暂停菜单","Pause menu"}, {"继续游戏","Resume"}, {"即时存档","Save states"}, {"按键设置","Controls"},
         {"游戏操作","Game actions"}, {"画面与系统","Display and system"}, {"游戏","Game"},
         {"返回游戏","Resume"}, {"关闭暂停菜单，继续当前游戏。","Close the pause menu and resume the game."},
@@ -248,6 +320,8 @@ std::string translate(const std::string& key) {
         {"项。修改、锁定和添加会作用于所选地址。","addresses. Actions apply to the selection."},
         {"当前值每秒刷新。锁定在游戏运行时持续生效。","Values refresh every second. Frozen values persist during play."},
         {"上一级","Parent folder"}, {"此目录没有金手指文件","No cheat files in this folder"},
+        {"切换金手指文件","Switch cheat file"},
+        {"此目录没有 PNG 遮罩图片","No PNG overlays in this folder"},
         {"添加金手指","Add cheat"}, {"打开","Open"}, {"关闭","Close"}, {"应用","Apply"},
         {"当前游戏没有可搜索的内存","No searchable game RAM"},
         {"游戏已重载，请重新扫描","The game was reloaded. Start a new scan."},
@@ -258,6 +332,13 @@ std::string translate(const std::string& key) {
         {"保存即时存档","Save state"}, {"保存后退出游戏并返回 WoPlay？","Save and return to WoPlay?"},
         {"覆盖选中的即时存档？","Overwrite this save state?"}, {"画面滤镜","Video filters"},
         {"Slang 画面滤镜","Slang video filters"}, {"滤镜预设","Filter preset"},
+        {"组合预设","Combined preset"}, {"选择预设","Choose preset"}, {"叠加","Append"}, {"另存为","Save as"},
+        {"当前预设","Current preset"}, {"预设库","Preset library"}, {"预设","Preset"}, {"核心内置","Built-in"},
+        {"开启","On"}, {"选择着色器预设","Choose preset"}, {"叠加着色器","Append preset"}, {"另存为预设","Save as preset"},
+        {"调整参数","Adjust parameters"}, {"预览游戏画面","Preview game"}, {"返回着色器设置","Back to shaders"},
+        {"搜索预设","Search presets"}, {"没有匹配的预设","No matching presets"}, {"清除选择","Clear selection"},
+        {"当前预设没有可调参数","This preset has no adjustable parameters."}, {"预设名称","Preset name"},
+        {"保存预设","Save preset"}, {"正在读取预设目录…","Loading presets…"}, {"着色器参数","Shader parameters"},
         {"恢复滤镜参数","Reset filter parameters"}, {"金手指","Cheats"},
         {"此游戏没有金手指文件","No cheat file for this game"}, {"确认操作","Confirm action"},
         {"重置游戏","Reset game"}, {"重新启动","Restart"}, {"重启生效","Restart required"},
@@ -302,6 +383,9 @@ bool loadFonts() {
 
 bool initialize(std::function<void()> settingsChanged) {
     try {
+#ifdef WOPLAY_GBA_LINK
+        ImGui::GetStyle().Colors[ImGuiCol_ModalWindowDimBg]=ImVec4(0,0,0,.55f);
+#endif
         const auto& module = woplay_host::module();
         const auto& saved = woplay_host::theme();
         ui::loadStyleJson(saved.dump(), style);
@@ -326,6 +410,15 @@ bool initialize(std::function<void()> settingsChanged) {
             std::fprintf(stderr,"WoPlay Vulkan glass: initialization failed\n");
         // The live game behind the popup has no guaranteed contrast.
         style.container.flatColor.w = std::max(.84f, style.container.flatColor.w);
+        // The pause menu uses light labels when automatic contrast is disabled.
+        auto& inkBackground = style.card.flatColor;
+        const float luminance = .2126f*inkBackground.x + .7152f*inkBackground.y + .0722f*inkBackground.z;
+        if (!automaticText && luminance > .42f) {
+            const float factor = .30f/luminance;
+            inkBackground.x *= factor;
+            inkBackground.y *= factor;
+            inkBackground.z *= factor;
+        }
         auto language = saved.value("locale", std::string("zh-CN"));
         language.resize(std::min<std::size_t>(language.size(), 2));
         chinese = language == "zh";
@@ -345,10 +438,21 @@ bool initialize(std::function<void()> settingsChanged) {
         playerAvatar = picture(woplay_host::playerAvatar());
         if (!playerAvatar.value) playerAvatar = upload(assets.loadImage("frontend/avatar-default.webp"));
         menus::CoreActions actions;
+#ifdef WOPLAY_SATURN
+        actions.discLabels=[]{
+            std::vector<std::string> labels;
+            if (running) for (unsigned i=0;i<woplay_disc_count();++i) labels.emplace_back(woplay_disc_label(i));
+            return labels;
+        };
+        actions.currentDisc=woplay_disc_index;
+        actions.changeDisc=woplay_select_disc;
+#endif
+#ifdef WOPLAY_GBA_LINK
         if(woplay_host::platform()=="gba"&&woplay_host::launchingGame())actions.multiplayer=[]{
             if(running&&running->IsGBARom())linkplay::open();
             else notify("当前游戏不支持 GBA 通信线");
         };
+#endif
         actions.resumePolicy = woplay_host::resumePolicy;
         actions.setResumePolicy = [](const std::string& mode) {
             woplay_host::setOptionJson("resume_on_launch", emulation::Json(mode).dump());
@@ -406,6 +510,52 @@ bool initialize(std::function<void()> settingsChanged) {
             }
         };
         actions.overlays = overlays;
+        actions.overlayDirectory=[] {return woplay_host::directory("overlays");};
+        actions.overlayThumbnail=[](const std::string& path){
+            if(pendingThumbnail.valid() && pendingThumbnail.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+                auto [file,image]=pendingThumbnail.get();
+                overlayThumbs.emplace(file,upload(image));
+            }
+            auto it=overlayThumbs.find(path);
+            if(it!=overlayThumbs.end())return textures.textureRef(it->second);
+            if(!pendingThumbnail.valid())pendingThumbnail=std::async(std::launch::async,[path]{
+                std::string error;auto image=resources::loadImageFile(path,error);
+                resources::Image thumb;
+                if(image){
+                    float ratio=std::min(1.F,std::min(192.F/image.width,108.F/image.height));
+                    thumb.width=std::max(1,int(image.width*ratio));thumb.height=std::max(1,int(image.height*ratio));
+                    thumb.rgba.resize(thumb.width*thumb.height*4);
+                    for(int y=0;y<thumb.height;++y)for(int x=0;x<thumb.width;++x)
+                        memcpy(&thumb.rgba[4*(y*thumb.width+x)],&image.rgba[4*((y*image.height/thumb.height)*image.width+x*image.width/thumb.width)],4);
+                }
+                return std::make_pair(path,std::move(thumb));
+            });
+            return ImTextureRef{};
+        };
+        actions.importOverlay=[](const std::string& path){
+            try{
+                auto src=fs::u8path(path);
+                auto bytes=overlay_config::fileBytes(src);
+                auto cfg=overlay_config::read(src);
+                if(cfg.is_object())bytes=overlay_config::embed(bytes,cfg);
+                const auto hash=std::to_string(crc32(0,reinterpret_cast<const Bytef*>(bytes.data()),bytes.size()));
+                auto folder=woplay_host::module().configFile.parent_path()/"assets"/hash/"imported";
+                fs::create_directories(folder);auto dest=folder/src.filename();
+                if(!TicoSafeFile::Write(dest.generic_u8string(),bytes.data(),bytes.size(),1))throw std::runtime_error("无法导入遮罩");
+                woplay_host::changeDisplay("overlay",dest.generic_u8string());
+                return true;
+            }catch(const std::exception& e){notify(e.what());return false;}
+        };
+        actions.submitOverlay=[](){
+            if(submission.valid()){notify("正在上传遮罩");return;}
+            const auto file=fs::u8path(woplay_host::displaySetting("overlay").get<std::string>());
+            if(file.parent_path().filename()!="imported")return;
+            const auto profile=emulation::profileDirectory(fs::u8path(woplay_host::directory("root")),woplay_host::currentProfileId());
+            emulation::Json cfg={{"system",woplay_host::platform()}};
+            for(auto key:{"mode","integer","scale","offsetX","offsetY","customFrame","overlayLayer"})cfg[key]=woplay_host::displaySetting(key);
+            submission=std::async(std::launch::async,overlay_config::submit,profile/"online-account.json",file,cfg,"overlay-"+emulation::newProfileId(),woplay_host::platform());
+            notify("正在上传遮罩");
+        };
         actions.translate = translate;
         actions.setting = woplay_host::setting;
         actions.overridden = woplay_host::overrides;
@@ -459,8 +609,25 @@ bool initialize(std::function<void()> settingsChanged) {
                 std::vector<std::string> lines;
                 for(std::string line;std::getline(stream,line);){
                     line=TicoUtils::Trim(line);
+#ifdef WOPLAY_DISC_CORE
+                    if (!line.empty() && !running->ValidDiscCheat(line))
+                        throw std::runtime_error(
+#ifdef WOPLAY_PSP
+                            "请输入 CWCheat 常量写入代码（0、1、2 型），例如 _L 0x00000010 0x00000003"
+#else
+                            "请输入土星 Action Replay 代码，例如 36000010 0003"
+#endif
+                        );
+#elif defined(WOPLAY_SNES9X)
+                    if (!line.empty() && !running->ValidSnesCheat(line))
+                        throw std::runtime_error("请输入 SNES Game Genie 或 PAR 代码，例如 7E0010:03");
+#elif defined(WOPLAY_FCEUMM)
+                    if (!line.empty() && !running->ValidNesCheat(line))
+                        throw std::runtime_error("请输入 NES 原始码（如 0010:03）、Game Genie 或 Pro Action Replay 代码");
+#else
                     if(line.find_first_not_of("0123456789ABCDEFabcdef:- \t")!=std::string::npos)
                         throw std::runtime_error("金手指内容应为十六进制代码");
+#endif
                     if(!line.empty())lines.push_back(std::move(line));
                 }
                 if(lines.empty())throw std::runtime_error("请输入金手指内容");
@@ -505,18 +672,86 @@ bool initialize(std::function<void()> settingsChanged) {
             if(running) {
                 snapshot.game=running->MemoryGame();
                 for(auto& [base,bank,bytes]:running->SearchableMemory()) {
-                    const std::string name=base==0x02000000?"EWRAM":base==0x03000000?"IWRAM":
+#ifdef WOPLAY_SATURN
+                    snapshot.regions.push_back({base,std::move(bytes),bank,base==0x00200000?"Low WRAM":"High WRAM",true});
+#elif defined(WOPLAY_PSP)
+                    snapshot.regions.push_back({base,std::move(bytes),bank,"PSP RAM"});
+#elif defined(WOPLAY_GENESIS)
+                    snapshot.regions.push_back({base,std::move(bytes),bank,"Work RAM",base==0xFF0000});
+#elif defined(WOPLAY_SNES9X)
+                    snapshot.regions.push_back({base,std::move(bytes),bank,"WRAM ($7E–$7F)"});
+#else
+                    const std::string name=base==0?"CPU RAM":base==0x02000000?"EWRAM":base==0x03000000?"IWRAM":
                         base==0xC000?"WRAM 0":"WRAM "+std::to_string(bank);
                     snapshot.regions.push_back({base,std::move(bytes),bank,name});
+#endif
                 }
             }
             return snapshot;
         };
-        actions.shaderPresets = presets;
+#ifdef WOPLAY_SHADER_WORKSPACE
+        shader_workspace::initialize(textures.api(),actions.textInput);
+        actions.shaderWorkspace=shader_workspace::draw;
+        actions.shaderWorkspaceBack=shader_workspace::back;
+        actions.shaderListMode=shader_workspace::listMode;
+        actions.closeShaderWorkspace=shader_workspace::close;
+#endif
+        actions.shaderPresets = [] {
+            using Choices=std::vector<std::pair<std::string,std::string>>;
+            static std::future<Choices> scan;
+            if(!scan.valid())scan=std::async(std::launch::async,presets);
+            if(scan.wait_for(std::chrono::seconds(0))==std::future_status::ready)return scan.get();
+            return Choices{};
+        };
+        actions.shaderLayers = [] {return shaderStack(fs::u8path(woplay_host::configuredShaderPath())).layers;};
         actions.shaderPresetPath = woplay_host::configuredShaderPath;
         actions.setShaderPreset = [](const std::string& path) {
             try { woplay_host::changeDisplay("shaderPreset",path); }
             catch (const std::exception& error) { notify(error.what()); }
+        };
+        actions.saveShaderPreset = [](const std::string& append,const std::string& name) {
+            try {
+                std::vector<std::string> inputs;
+                if (!woplay_host::configuredShaderPath().empty()) inputs.push_back(woplay_host::configuredShaderPath());
+                if (!append.empty()) inputs.push_back(append);
+                const auto active=fs::u8path(woplay_host::configuredShaderPath());
+                const auto base=fs::u8path(woplay_host::directory("shaders"));
+                auto stack=shaderStack(active);
+                if (!append.empty()){
+                    auto next=shaderStack(fs::u8path(append));
+                    stack.layers.insert(stack.layers.end(),next.layers.begin(),next.layers.end());
+                }
+                fs::path path;
+                if (!append.empty()) {
+                    auto id=woplay_host::currentGameId();
+                    const auto folder=base/"drafts"/WOPLAY_CORE_ID/(id.empty()?"default":id);
+                    path=folder/(active.filename()=="edit-a.slangp"?"edit-b.slangp":"edit-a.slangp");
+                } else if(name.empty()) {
+                    path=stack.original;
+                    if (emulation::displayAssetPath(woplay_host::module(),woplay_host::directory("root"),"shaders",path.generic_u8string()).empty())
+                        throw std::runtime_error("原文件不可用");
+                } else {
+                    if(name.find_first_of("/\\:*?\"<>|")!=std::string::npos || name.front()=='.' || name.back()=='.' || name.back()==' ' || name.size()>160)
+                        throw std::runtime_error("预设名称无效");
+                    path=base/"presets"/"vulkan"/fs::u8path(name+".slangp");
+                    if(fs::exists(path))throw std::runtime_error("同名预设已存在");
+                }
+                fs::create_directories(path.parent_path());
+                std::map<std::string,float> edits;
+                const auto overrides=woplay_host::displaySetting("shaderParameters").value(woplay_host::shaderPreferenceKey(),emulation::Json::object());
+                for(const auto& item:overrides.items())if(item.value().is_number())edits[item.key()]=item.value().get<float>();
+                auto relative=[&](const fs::path& input){
+                    const auto rel=input.lexically_relative(path.parent_path());
+                    return (rel.empty()?input:rel).generic_u8string();
+                };
+                emulation::Json meta={{"original",relative(stack.original)},{"layers",emulation::Json::array()}};
+                for(const auto& layer:stack.layers)meta["layers"].push_back(relative(fs::u8path(layer)));
+                TicoSlang::SaveCombinedPreset(path.generic_u8string(),inputs,edits,meta.dump());
+                woplay_host::changeDisplay("shaderPreset",path.generic_u8string());
+                if(!append.empty())woplay_host::resetShaderParameters();
+                notify(translate(append.empty()?"滤镜已保存":"已叠加滤镜"));
+                return true;
+            } catch(const std::exception& error){notify(error.what());return false;}
         };
         actions.shaderParameters = [] {
             std::vector<menus::ShaderParameter> parameters;
@@ -545,12 +780,21 @@ bool initialize(std::function<void()> settingsChanged) {
     }
 }
 
-void visible(bool show) { if (menu) menu->setVisible(show); }
+void visible(bool show) {
+#ifdef WOPLAY_SHADER_WORKSPACE
+    if(!show)shader_workspace::close();
+#endif
+    if(menu)menu->setVisible(show);
+}
 void offerResume() { if (menu) menu->offerResume(); }
 void showMenuTip(std::string binding) { if (menu) menu->showMenuTip(std::move(binding)); }
 void shaders(ShaderCallbacks callbacks) { shader = std::move(callbacks); }
-void draw(TicoCore* core, ImVec4 frame, const std::function<float(ImVec2)>& backdrop) {
+void draw(TicoCore* core, ImVec4 frame, const std::function<float(ImVec2)>& backdrop,
+          const gbastation::menus::CoreSubpage* subpage) {
     if (!menu) return;
+    if(submission.valid() && submission.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+        try{submission.get();notify("已提交社区审核");}catch(const std::exception& error){notify(error.what());}
+    }
     running = core;
     if(pauseBackgroundDecode.valid()&&pauseBackgroundDecode.wait_for(std::chrono::seconds(0))==std::future_status::ready){
         try {
@@ -562,7 +806,6 @@ void draw(TicoCore* core, ImVec4 frame, const std::function<float(ImVec2)>& back
             std::fprintf(stderr,"WoPlay pause background: %s\n",error.what());
         }
     }
-    if (effects) effects->beginFrame();
     ui::ScopedUiStyle config(style);
     ui::ScopedEffects material(effects.get());
     ui::ScopedFocusGradient focus(textures.textureRef(focusGradient));
@@ -571,7 +814,13 @@ void draw(TicoCore* core, ImVec4 frame, const std::function<float(ImVec2)>& back
     const ui::ScopedTextColorPolicy textPolicy(automaticText?&readableText:nullptr);
     menu->draw({woplay_host::title(),{textures.textureRef(gameIcon)},{textures.textureRef(playerAvatar)},
                 woplay_host::sessionSeconds(),{{frame.x,frame.y},{frame.x+frame.z,frame.y+frame.w}},
-                woplay_host::platform(),pauseBackground});
+                woplay_host::platform(),
+#ifndef WOPLAY_GBA_LINK
+                pauseBackground
+#else
+                subpage && linkplay::playing() ? ui::ImageRegion{} : pauseBackground
+#endif
+                },subpage);
 }
 
 void drawLoadUndoHint(float seconds) {
@@ -593,7 +842,7 @@ void drawLoadUndoHint(float seconds) {
     ui::ScopedEffects material(effects.get());
     ui::ScopedDrawOpacity opacity(draw,std::min(1.F,std::min(3.F-seconds,seconds)*7.F));
     ui::toast(draw,{{right-width,bottom-52*s},{right,bottom}},fonts,label.c_str(),s,
-              u8"\uE166",IM_COL32_WHITE);
+              u8"\uE166",IM_COL32_WHITE,true);
 }
 
 std::optional<ImVec4> previewFrame(ImVec2 size) {
@@ -608,6 +857,7 @@ bool gamePointer(ImVec2 position, bool down) {
     return menu && menu->gamePointer(position,down);
 }
 
+void beginEffectFrame() { if (effects) effects->beginFrame(); }
 void prepareEffects(VkCommandBuffer_T* cmd, ImDrawData& frame) {
     if (effects) effects->prepare(cmd,frame);
 }
@@ -635,7 +885,7 @@ void drawOverlay(ImDrawList& draw, ImVec2 bounds) {
 
 std::optional<woplay_host::StateRequest> takeStateAction() { return std::exchange(pendingState,{}); }
 
-void hud(float fps, int width, int height, bool fast) {
+void hud(float fps, int width, int height, bool fast,bool backward) {
     constexpr std::array<const char*,4> positions{"top_left","top_right","bottom_left","bottom_right"};
     const auto counter = woplay_host::option("fps_counter_position", "hidden");
     const auto size = woplay_host::option("rendered_ir_position", "hidden");
@@ -645,24 +895,26 @@ void hud(float fps, int width, int height, bool fast) {
     auto& draw = *ImGui::GetBackgroundDrawList();
     for (std::size_t index = 0; index < positions.size(); ++index) {
         std::string label;
-        if (fast && index == 1) label = ">>";
+
         if (counter == positions[index]) label += (label.empty() ? "" : "   ") +
             std::to_string(static_cast<int>(fps + .5f)) + " FPS";
         if (size == positions[index] && width > 0 && height > 0) label +=
             (label.empty() ? "" : "   ") + std::to_string(width) + " × " + std::to_string(height);
-        if (label.empty()) continue;
-        const auto measured = fonts.text->CalcTextSizeA(ui::fontSize(16*scale), 10000, 0, label.c_str());
-        const ImVec2 box{measured.x + 28*scale, measured.y + 12*scale};
-        const ImVec2 pos{canvas.viewportOrigin.x + (index % 2 ? canvas.viewportSize.x - box.x - 16*scale : 16*scale),
-                         canvas.viewportOrigin.y + (index >= 2 ? canvas.viewportSize.y - box.y - 16*scale : 16*scale)};
-        ui::Surface background;
-        background.themeColor = true;
-        background.kind = ui::SurfaceKind::Hud;
-        ui::surface(draw, {pos,{pos.x+box.x,pos.y+box.y}}, box.y*.5f, background, scale);
-        const auto color = ui::appearance(ui::SurfaceKind::Hud).flatColor;
-        const auto ink = color.x*.2126f+color.y*.7152f+color.z*.0722f > .45f ?
-            IM_COL32(38,57,72,255) : ui::white;
-        ui::text(draw, fonts.text, 16*scale, {pos.x+14*scale,pos.y+6*scale}, ink, label.c_str());
+        float offset=16*scale;
+        const auto badge=[&](const std::string& value,ImU32 color){
+            if(value.empty())return;
+            const auto measured=fonts.text->CalcTextSizeA(ui::fontSize(18*scale),10000,0,value.c_str());
+            const ImVec2 box{measured.x+28*scale,measured.y+14*scale};
+            const ImVec2 pos{canvas.viewportOrigin.x+(index%2?canvas.viewportSize.x-box.x-16*scale:16*scale),
+                canvas.viewportOrigin.y+(index>=2?canvas.viewportSize.y-box.y-offset:offset)};
+            draw.AddRectFilled(pos,{pos.x+box.x,pos.y+box.y},IM_COL32(12,20,30,240),9*scale);
+            draw.AddRect(pos,{pos.x+box.x,pos.y+box.y},color,9*scale);
+            ui::text(draw,fonts.text,18*scale,{pos.x+14*scale,pos.y+7*scale},color,value.c_str());
+            offset+=box.y+5*scale;
+        };
+        badge(label,IM_COL32(118,248,155,255));
+        if(index==1 && fast)badge(translate("快进"),IM_COL32(121,203,255,255));
+        if(index==1 && backward)badge(translate("倒带"),IM_COL32(255,178,86,255));
     }
 }
 void input(SDL_GameController* pad) {
@@ -693,8 +945,14 @@ void input(SDL_GameController* pad) {
 #endif
     key(ImGuiKey_GamepadFaceDown,nintendo?SDL_CONTROLLER_BUTTON_B:SDL_CONTROLLER_BUTTON_A);
     key(ImGuiKey_GamepadFaceRight,nintendo?SDL_CONTROLLER_BUTTON_A:SDL_CONTROLLER_BUTTON_B);
-    key(ImGuiKey_GamepadFaceUp,SDL_CONTROLLER_BUTTON_Y);
-    key(ImGuiKey_GamepadFaceLeft,SDL_CONTROLLER_BUTTON_X);
+    // Menu hints name X/Y by label. Binding capture reads the physical positions.
+#ifdef __SWITCH__
+    const bool swapXY=!capture;
+#else
+    constexpr bool swapXY=false;
+#endif
+    key(ImGuiKey_GamepadFaceUp,swapXY?SDL_CONTROLLER_BUTTON_X:SDL_CONTROLLER_BUTTON_Y);
+    key(ImGuiKey_GamepadFaceLeft,swapXY?SDL_CONTROLLER_BUTTON_Y:SDL_CONTROLLER_BUTTON_X);
     key(ImGuiKey_GamepadL1, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
     key(ImGuiKey_GamepadR1, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
     key(ImGuiKey_GamepadL3,SDL_CONTROLLER_BUTTON_LEFTSTICK);
@@ -714,7 +972,7 @@ void input(SDL_GameController* pad) {
     io.AddKeyEvent(ImGuiKey_GamepadRStickRight,capture&&axis(SDL_CONTROLLER_AXIS_RIGHTX)>16000);
 }
 bool bindingActive() { return menu&&menu->bindingActive(); }
-bool settingShortcuts() { return menu&&menu->settingShortcuts(); }
+bool settingShortcuts(bool yShortcut) { return menu&&menu->settingShortcuts(yShortcut); }
 bool memoryMarkShortcut() { return menu&&menu->memoryMarkShortcut(); }
 const resources::Fonts& menuFonts() { return fonts; }
 void touch(const SwitchFrontend::OverlayUI::TouchInput& input) {
@@ -754,7 +1012,7 @@ void checkIosMenu() {
             std::string(value)=="3", "Core option did not reach mGBA");
     a.setDisplaySetting("mode","integer");
     require(woplay_host::displayGeometry().mode=="integer", "Display geometry failed");
-    const auto presets = a.shaderPresets();
+    const auto presets = woplay_menu::presets();
     const auto lcd = std::find_if(presets.begin(),presets.end(),[](const auto& preset) {
         return fs::u8path(preset.second).filename() == "lcd.slangp";
     });
@@ -770,6 +1028,8 @@ void shutdown() {
     smokeActions.reset();
 #endif
     previews.clear();
+    pendingThumbnail={};
+    overlayThumbs.clear();
     overlayFile.clear();
     overlayTexture = {};
     pending = Action::None;

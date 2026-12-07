@@ -1,10 +1,14 @@
 #version 450
 // Ported from tico's built-in OpenGL shader of the same name.
 
+#pragma parameter WoLCD_GRID "Grid strength" 1.0 0.0 1.0 0.05
+#pragma parameter WoLCD_ROWS "Horizontal grid" 1.0 0.0 1.0 1.0
 layout(push_constant) uniform Push
 {
     vec4 SourceSize;
     vec4 OutputSize;
+    float WoLCD_GRID;
+    float WoLCD_ROWS;
 } params;
 
 layout(std140, set = 0, binding = 0) uniform UBO
@@ -40,6 +44,6 @@ void main() {
     if (gridX < 1.0)       mask = vec3(1.0, 0.7, 0.7);
     else if (gridX < 2.0)  mask = vec3(0.7, 1.0, 0.7);
     else                   mask = vec3(0.7, 0.7, 1.0);
-    if (gridY < 1.0) mask *= 0.85;
-    FragColor = vec4(color.rgb * mask, color.a);
+    if (params.WoLCD_ROWS > 0.5 && gridY < 1.0) mask *= 0.85;
+    FragColor = vec4(color.rgb * mix(vec3(1.0), mask, params.WoLCD_GRID), color.a);
 }

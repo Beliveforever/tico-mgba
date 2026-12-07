@@ -1,5 +1,7 @@
 #include "link_play.hpp"
 #include "link_room.hpp"
+#include "menu_page_layout.hpp"
+#include <imgui_internal.h>
 #include "link_core.h"
 #include "menu_host.hpp"
 #include "session_data.hpp"
@@ -7,6 +9,8 @@
 #include "TicoShaderChain.h"
 #include "TicoSafeFile.h"
 #include "woplay/resources/assets.hpp"
+#include "woplay/menus/core_menu.hpp"
+#include "woplay/ui_components/text_color_policy.hpp"
 #include "woplay/emulation/local_profiles.hpp"
 #include <algorithm>
 #include <chrono>
@@ -19,13 +23,15 @@
 #endif
 
 namespace linkplay {
+namespace layout=woplay_menu::layout;
 namespace em=gbastation::emulation;
+namespace ui=gbastation::ui;
 namespace fs=std::filesystem;
 using Json=em::Json;
 using Clock=std::chrono::steady_clock;
 using Audio=std::function<void(const int16_t*,size_t,unsigned)>;
 namespace {
-enum class Page { Select,Address,Lobby,Confirm,Claim,Game,Pause,Mapping,Disconnected };
+enum class Page { Select,Browse,Address,Lobby,Confirm,Claim,Game,Pause,Mapping,Disconnected };
 enum class Kind { Local,Host,Guest };
 constexpr unsigned pixels=240*160,avatarSide=40;
 constexpr size_t maxSave=128*1024;
@@ -51,7 +57,11 @@ struct Session {
     Kind kind=Kind::Local;
     std::array<Player,4> players;
     std::array<std::array<int,10>,4> bindings{};
-    std::unique_ptr<Room> room;
+    std::unique_ptr<Room> room, browser;
+    std::string selectedRoomId;
+    bool refreshRooms=true, leavePrompt=false, directJoin=false, choseRoom=false;
+    Clock::time_point advertiseAt{};
+    std::string advertisement;
     std::unique_ptr<LinkMachineGroup,decltype(&linkDestroy)> cores{nullptr,linkDestroy};
     std::unique_ptr<TicoShaderChain> display;
     std::vector<uint16_t> picture;
@@ -371,30 +381,82 @@ void picture(Session& s,VkCommandBuffer cmd){
         }
     }
 }
-bool button(const char* label){return ImGui::Button(label,{-1,0});}
-void showRoster(Session& s){
-    for(int i=0;i<4;++i){
-        auto& p=s.players[i];if(p.name.empty())continue;
-        if(!p.icon&&!p.avatar.empty())p.icon=TicoVulkan::CreateTextureRGBA(p.avatar.data(),avatarSide,avatarSide);
-        if(p.icon){ImGui::Image(p.icon,{36,36});ImGui::SameLine();}
-        ImGui::Text("P%d   %s",i+1,p.name.c_str());
+void heading(const char* title,float scale) {
+    auto& draw=*ImGui::GetWindowDrawList();
+    const auto pos=ImGui::GetCursorScreenPos();
+    const float right=pos.x+ImGui::GetContentRegionAvail().x;
+    draw.AddRectFilled(pos,{pos.x+4*scale,pos.y+25*scale},IM_COL32(111,218,213,255),2*scale);
+    ui::sectionHeading(draw,woplay_menu::menuFonts(),22*scale,{pos.x+14*scale,pos.y},ui::glassInk,title,scale);
+    draw.AddLine({pos.x,pos.y+34*scale},{right,pos.y+34*scale},IM_COL32(175,209,225,88),scale);
+    ImGui::Dummy({0,38*scale});
+}
+
+bool button(const char* id,const char* label,float scale,float width=0,bool selected=false,bool danger=false) {
+    layout::Board b{scale};
+    const auto rect=b.rect(0,0,width>0?width/scale:b.width,48);
+    auto result=b.control(id,rect,danger?layout::danger:layout::card,selected);
+    b.center(rect,20,label);
+    return result.activated;
+}
+
+bool choices(const char* id,const char* const* labels,int count,int& selected,float scale) {
+    layout::Board b{scale};
+    const float gap=8,width=(b.width-(count-1)*gap)/count;
+    bool changed=false;
+    ImGui::PushID(id);
+    for(int i=0;i<count;++i){
+        auto rect=b.rect(i*(width+gap),0,width,45);
+        auto result=b.control(labels[i],rect,layout::card,i==selected);
+        b.center(rect,19,labels[i]);
+        if(result.activated&&i!=selected){selected=i;changed=true;}
     }
+    ImGui::PopID();
+    b.finish(45);
+    return changed;
 }
 void beginRoom(Session& s,TicoCore& single,bool hosting){
-    s.room=std::make_unique<Room>();s.romHash=crc32(0,single.romBytes().data(),single.romBytes().size());
+    auto room=std::make_unique<Room>();s.romHash=crc32(0,single.romBytes().data(),single.romBytes().size());
     auto owner=woplay_host::currentProfileId();auto users=em::LocalProfiles(dataRoot());
     for(auto& p:users.all())if(p.id==owner){identity(s.players[0],p);break;}
-    if(hosting){s.room->host();s.roomAddress=s.room->address();s.kind=Kind::Host;}
-    else{s.room->join(s.ip);s.kind=Kind::Guest;hello(s,single);}
+    if(s.players[0].name.empty())s.players[0].name="玩家";
+    if(hosting){room->host();s.roomAddress=room->address();s.kind=Kind::Host;}
+    else{room->join(s.ip);s.roomAddress=s.ip;s.kind=Kind::Guest;}
+    s.room=std::move(room);
+    if(!hosting){try{hello(s,single);}catch(...){s.room.reset();throw;}}
+    s.browser.reset();
     s.message.clear();s.page=Page::Lobby;
 }
-void mapPage(Session& s,const std::vector<SDL_GameController*>& pads){
-    for(int i=0;i<s.count;++i){if(i)ImGui::SameLine();if(ImGui::RadioButton(("P"+std::to_string(i+1)).c_str(),s.mapSeat==i)){s.mapSeat=i;s.capture=-1;}}
+const char* padLabel(SDL_GameControllerButton input) {
+    // SDL face buttons are positional across Xbox, Nintendo and PlayStation layouts.
+    switch(input) {
+    case SDL_CONTROLLER_BUTTON_A:return "下方键";
+    case SDL_CONTROLLER_BUTTON_B:return "右侧键";
+    case SDL_CONTROLLER_BUTTON_X:return "左侧键";
+    case SDL_CONTROLLER_BUTTON_Y:return "上方键";
+    case SDL_CONTROLLER_BUTTON_DPAD_UP:return "十字键上";
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:return "十字键下";
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:return "十字键左";
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:return "十字键右";
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:return "左肩键";
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:return "右肩键";
+    case SDL_CONTROLLER_BUTTON_LEFTSTICK:return "左摇杆按下";
+    case SDL_CONTROLLER_BUTTON_RIGHTSTICK:return "右摇杆按下";
+    default:
+        if (const char* name=SDL_GameControllerGetStringForButton(input))return name;
+        return "—";
+    }
+}
+void mapPage(Session& s,const std::vector<SDL_GameController*>& pads,float scale){
+    heading("玩家机位",scale);
+    const char* seats[]={"P1","P2","P3","P4"};
+    if(choices("seat",seats,s.count,s.mapSeat,scale))s.capture=-1;
+    heading("按键映射",scale);
+    const float width=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)/2;
     for(int k=0;k<10;++k){
-        auto name=SDL_GameControllerGetStringForButton(SDL_GameControllerButton(s.bindings[s.mapSeat][k]));
-        std::string label=std::string(keys[k])+"    "+(name?name:"?");
-        if(ImGui::Button(label.c_str())){s.capture=k;s.waitRelease=true;}
-        if(k%3!=2&&k<9)ImGui::SameLine();
+        if(k%2)ImGui::SameLine();
+        const auto input=SDL_GameControllerButton(s.bindings[s.mapSeat][k]);
+        std::string label=std::string(keys[k])+"   ←   "+(s.capture==k?"请按键":padLabel(input));
+        if(button(keys[k],label.c_str(),scale,width,s.capture==k)){s.capture=k;s.waitRelease=true;}
     }
     if(s.capture>=0){
         ImGui::Text("P%d  请按目标按键",s.mapSeat+1);
@@ -410,69 +472,276 @@ void mapPage(Session& s,const std::vector<SDL_GameController*>& pads){
             else if(!s.waitRelease){s.bindings[s.mapSeat][s.capture]=pressed;saveBindings(s);s.capture=-1;}
         }
     }
-    if(button("返回菜单")){s.capture=-1;s.page=Page::Pause;}
+
 }
-void panel(Session& s,TicoCore& single,const std::vector<SDL_GameController*>& pads){
-    switch(s.page){
-    case Page::Select:
-        if(ImGui::BeginTable("link-options",2,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_SizingStretchSame)){
-            ImGui::TableNextColumn();ImGui::SeparatorText("同屏联机");
-            ImGui::TextUnformatted("游戏人数");
-            for(int n=2;n<=4;++n){if(n>2)ImGui::SameLine();ImGui::RadioButton(std::to_string(n).c_str(),&s.count,n);}
-            if(button("开始同屏联机")){s.kind=Kind::Local;s.page=Page::Confirm;}
-            ImGui::TableNextColumn();ImGui::SeparatorText("网络联机");
-            const bool create=button("创建房间");
-            if(button("加入房间"))s.page=Page::Address;
-            ImGui::EndTable();
-            if(create)beginRoom(s,single,true);
+bool canResume(const Session& s) {
+    return !s.ending && (s.kind!=Kind::Host || std::none_of(s.players.begin()+1,s.players.begin()+s.count,
+        [](const Player& p){return p.peer<0;}));
+}
+void resume(Session& s) {s.page=Page::Game;s.next=Clock::now();s.message.clear();}
+void back(Session& s) {
+    switch(s.page) {
+    case Page::Select: s.closed=true;break;
+    case Page::Lobby: s.leavePrompt=true;break;
+    case Page::Browse: s.browser.reset();s.selectedRoomId.clear();s.page=Page::Select;break;
+    case Page::Address: s.page=Page::Browse;break;
+    case Page::Confirm: s.page=s.kind==Kind::Host?Page::Lobby:s.kind==Kind::Guest?(s.directJoin?Page::Browse:Page::Address):Page::Select;break;
+    case Page::Pause: if(canResume(s))resume(s);break;
+    case Page::Mapping: s.capture=-1;s.page=Page::Pause;break;
+    case Page::Disconnected: if(s.started)s.done=true;else s.closed=true;break;
+    default:break;
+    }
+}
+const char* pageTitle(Page page) {
+    switch(page) {
+    case Page::Select:return "多人联机";
+    case Page::Browse:return "附近的游戏房间";
+    case Page::Address:return "加入房间";
+    case Page::Confirm:return "重启游戏";
+    case Page::Lobby:return "联机房间";
+    case Page::Pause:return "联机暂停";
+    case Page::Mapping:return "按键映射";
+    case Page::Disconnected:return "连接已断开";
+    default:return "联机";
+    }
+}
+using namespace layout;
+namespace icon=gbastation::resources::icon;
+
+void entryPage(Session& s,TicoCore& single,const Board& b){
+    b.title("多人联机","选择本地或网络方式，与朋友一起游戏");b.badge(15,"尚未连接",false);
+    const float w=(b.width-38)/2, left=10, right=left+w+18, y=92;
+    for(int i=0;i<2;++i){
+        float x=i?right:left;
+        b.box(b.rect(x,y,w,271),card);
+        auto tile=b.rect(x+18,y+18,46,46);
+        b.box(tile,card,11);
+        if(i){
+            const auto first=b.point(x+31,y+49),second=b.point(x+50,y+33);
+            b.draw.AddLine(first,second,gold,2*b.scale);
+            for(const auto node:{first,second})b.draw.AddCircle(node,5*b.scale,gold,12,2*b.scale);
+        }else b.center(tile,25,icon::gamepad,gold,woplay_menu::menuFonts().icons);
+        b.label(x+78,y+16,24,i?"网络联机":"本地联机");
+        b.label(x+78,y+48,16,i?"通过房间连接其他玩家":"同一台设备，多人共享屏幕",muted);
+    }
+    b.label(left+18,y+86,16,"选择玩家人数",muted);
+    float cw=(w-52)/3;
+    for(int i=0;i<3;++i){
+        auto r=b.rect(left+18+i*(cw+8),y+115,cw,52);
+        bool on=s.count==i+2;auto item=b.control(("seat"+std::to_string(i)).c_str(),r,card,on);
+        b.center(r,20,std::to_string(i+2)+" 人");if(item.activated)s.count=i+2;
+    }
+    b.label(left+18,y+179,16,std::to_string(s.count)+" 名玩家 · 每人使用一支手柄",muted);
+    if(b.action("local",left+18,y+207,w-36,48,"开始本地联机",primary)){s.kind=Kind::Local;s.page=Page::Confirm;}
+    for(int i=0;i<2;++i){
+        const float rowY=y+89+i*82;
+        auto row=b.rect(right+18,rowY,w-36,72);
+        auto item=b.control(i?"join":"host",row);
+        auto tile=b.rect(right+32,rowY+14,44,44);
+        b.box(tile,card,10);b.center(tile,24,i?"→":"+",accent);
+        b.label(right+92,rowY+8,22,i?"加入房间":"创建房间");
+        b.label(right+92,rowY+39,16,i?"查找附近的房间，或输入地址":"开启房间，等待好友加入",muted);
+        b.label(right+w-48,rowY+22,20,"›",accent);
+        if(item.activated){
+            if(i){s.page=Page::Browse;s.refreshRooms=true;s.choseRoom=false;s.message.clear();s.romHash=crc32(0,single.romBytes().data(),single.romBytes().size());}
+            else beginRoom(s,single,true);
         }
-        if(button("返回游戏菜单"))s.closed=true;
-        break;
-    case Page::Address:
-        ImGui::TextUnformatted("房间 IP 地址");
+    }
+    b.finish(378);
+}
+
+void roomPage(Session& s,const Board& b){
+    const bool host=s.kind==Kind::Host;
+    const bool waiting=host?!s.players[1].name.empty():s.mySeat!=0;
+    if(b.action("room_back",10,12,44,42,"‹"))s.leavePrompt=true;
+    b.title(host?"我的房间":"加入的房间",host?"房间已创建，可将地址分享给其他玩家":"房主开始游戏后，将自动进入联机",65);
+    b.badge(15,host?"房间开启":waiting?"已连接":"连接中",true);
+    const float gap=12, w=(b.width-20-gap)/2;
+    for(int i=0;i<2;++i){
+        auto x=10+i*(w+gap);
+        b.box(b.rect(x,90,w,78));
+        b.label(x+15,100,16,i?"房间状态":"房间 IP 地址",muted);
+        b.label(x+15,128,21,i?(host?(waiting?"玩家已加入，可以开始":"等待玩家加入"):(waiting?"等待房主开始游戏":"正在连接房主")):s.roomAddress);
+    }
+    b.label(10,190,17,"玩家列表",muted);
+    const float seatW=(b.width-20-3*gap)/4;
+    for(int i=0;i<4;++i){
+        auto& p=s.players[i];bool occupied=!p.name.empty()&&(host||waiting);
+        float x=10+i*(seatW+gap);
+        b.box(b.rect(x,222,seatW,95));
+        if(occupied)b.draw.AddCircleFilled(b.point(x+seatW-15,237),3.5f*b.scale,mint);
+        float tx=x+15;
+        if(occupied&&!p.icon&&!p.avatar.empty())p.icon=TicoVulkan::CreateTextureRGBA(p.avatar.data(),avatarSide,avatarSide);
+        if(occupied&&p.icon){b.draw.AddImageRounded(p.icon,b.point(tx,244),b.point(tx+44,288),{0,0},{1,1},IM_COL32_WHITE,22*b.scale);tx+=55;}
+        b.label(tx,237,20,"P"+std::to_string(i+1)+(i==0&&occupied?" · 房主":""),occupied?ink:muted);
+        b.label(tx,272,16,occupied?p.name:"等待加入",occupied?mint:muted,x+seatW-tx-8);
+    }
+    const bool canStart=host&&waiting;
+    if(b.action("leave",10,339,canStart?w:b.width-20,52,"离开房间",danger,IM_COL32(255,171,184,255)))s.leavePrompt=true;
+    if(canStart&&b.action("start",10+w+gap,339,w,52,"开始网络联机",primary))s.page=Page::Confirm;
+    b.finish(403);
+}
+
+struct ListedRoom {std::string address,owner,game,id; int count,latency;};
+std::vector<ListedRoom> availableRooms(Session& s){
+    if(!s.browser)s.browser=std::make_unique<Room>();
+    std::vector<ListedRoom> result;
+    for(const auto& entry:s.browser->discover(s.refreshRooms)){
+        auto j=Json::parse(entry.metadata,nullptr,false);
+        if(!j.is_object()||!j["rom"].is_number_unsigned()||j["rom"]!=s.romHash||
+           !j["owner"].is_string()||!j["game"].is_string()||!j["id"].is_string()||!j["count"].is_number_unsigned())continue;
+        ListedRoom r{entry.address,j["owner"],j["game"],j["id"],j["count"].get<int>(),entry.latencyMs};
+        if(r.owner.empty()||r.owner.size()>96||r.game.size()>256||!em::validProfileId(r.id)||r.count<1||r.count>=4)continue;
+        auto it=std::find_if(result.begin(),result.end(),[&](const auto& other){return r.id==other.id;});
+        if(it==result.end())result.push_back(r);
+        else if(it->address.rfind("127.",0)==0)*it=r;
+    }
+    s.refreshRooms=false;return result;
+}
+
+void browsePage(Session& s,const Board& b){
+    if(b.action("browse_back",10,12,44,42,"‹")){back(s);return;}
+    b.title("加入房间","发现局域网中正在等待这款游戏的房间",65);
+    if(b.action("refresh",b.width-135,88,125,40,"刷新列表")){s.refreshRooms=true;s.message.clear();}
+    b.label(12,94,22,"附近的游戏房间");
+    std::vector<ListedRoom> rooms;
+    try{rooms=availableRooms(s);}catch(const std::exception& e){s.message=e.what();}
+    auto findSelected=[&]{return std::find_if(rooms.begin(),rooms.end(),[&](const auto& r){return r.id==s.selectedRoomId;});};
+    if(findSelected()==rooms.end()){
+        s.selectedRoomId.clear();
+        if(!s.choseRoom&&!rooms.empty())s.selectedRoomId=rooms.front().id;
+    }
+    auto bar=b.rect(10,143,b.width-20,33);b.box(bar,card,8);
+    b.draw.AddCircleFilled(b.point(26,159),3.5f*b.scale,mint);
+    b.label(38,148,15,rooms.empty()?"尚未发现可加入的房间，可手动输入地址":"已发现 "+std::to_string(rooms.size())+" 个可加入的房间",muted);
+    bool activate=false;
+    ImGui::SetCursorScreenPos(b.point(10,188));
+    if(ImGui::BeginChild("nearby_rooms",{(b.width-20)*b.scale,186*b.scale},ImGuiChildFlags_NavFlattened,ImGuiWindowFlags_NoBackground)){
+        Board list{b.scale};
+        for(size_t i=0;i<=rooms.size();++i){
+            const auto* r=i?&rooms[i-1]:nullptr;const std::string id=r?r->id:"";
+            bool chosen=s.selectedRoomId==id;float y=i*83.f+2;
+            auto row=list.rect(2,y,list.width-5,74);
+            auto item=list.control(r?r->id.c_str():"manual",row,card,chosen);
+            if(item.focused&&ImGui::GetIO().NavVisible){s.selectedRoomId=id;s.choseRoom=true;}
+            if(item.activated){
+                s.selectedRoomId=id;s.choseRoom=true;
+                activate=!ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+                if(!r)activate=true;
+            }
+            auto tile=list.rect(17,y+12,48,48);list.box(tile,card,10);
+            list.center(tile,24,r?icon::gamepad:"+",accent,r?woplay_menu::menuFonts().icons:nullptr);
+            list.label(81,y+8,21,r?r->owner+"的房间":"手动加入房间",ink,list.width-300);
+            list.label(81,y+40,16,r?r->game+" · GBA":"输入房主提供的 IPv4 地址及端口",muted,list.width-270);
+            list.label(list.width-(r?180:40),y+24,17,r?std::to_string(r->count)+" / 4     "+std::to_string(r->latency)+" ms   ›":"+",accent);
+        }
+        list.finish((rooms.size()+1)*83.f);
+    }
+    ImGui::EndChild();
+    auto chosen=findSelected();std::string caption=chosen==rooms.end()?"输入房间地址":"加入「"+chosen->owner+"的房间」";
+    b.draw.AddLine(b.point(10,387),b.point(b.width-10,387),line,b.scale);
+    b.label(12,410,16,"选择房间后按 A 确认",muted);
+    auto cta=b.rect(b.width-360,400,350,50);auto item=b.control("join_selected",cta,primary);
+    b.label(b.width-333,413,20,caption,ink,302);
+    if(activate||item.activated){
+        s.message.clear();s.directJoin=chosen!=rooms.end();
+        if(s.directJoin){snprintf(s.ip,sizeof(s.ip),"%s",chosen->address.c_str());s.kind=Kind::Guest;s.page=Page::Confirm;}
+        else s.page=Page::Address;
+    }
+    b.finish(457);
+}
+
+void leaveDialog(Session& s,float scale){
+    const char* id="##leave_link_room";
+    if(s.leavePrompt&&!ImGui::IsPopupOpen(id))ImGui::OpenPopup(id);
+    if(!s.leavePrompt)return;
+    auto* viewport=ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->GetCenter(),ImGuiCond_Always,{.5f,.5f});
+    ImGui::SetNextWindowSize({std::min(viewport->Size.x-24*scale,488*scale),194*scale});
+    ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(0,0,0,0));
+    ImGui::PushStyleColor(ImGuiCol_Border,IM_COL32(0,0,0,0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,18*scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{22*scale,16*scale});
+    if(ImGui::BeginPopupModal(id,nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings)){
+        Board b{scale};
+        const auto at=ImGui::GetWindowPos(),sz=ImGui::GetWindowSize();
+        const ui::Rect bounds{at,{at.x+sz.x,at.y+sz.y}};
+        b.box(bounds,card,18);
+        b.draw.AddRectFilled(bounds.min,bounds.max,IM_COL32(8,8,10,108),18*scale);
+        b.label(1,2,26,"离开房间");
+        b.label(1,51,17,s.kind==Kind::Host?"离开将关闭房间，并断开所有玩家的连接。":"离开后将断开与当前房间的连接。",muted);
+        float half=(b.width-12)/2;
+        if(ImGui::IsWindowAppearing())ImGui::SetKeyboardFocusHere();
+        bool cancel=b.action("cancel_leave",0,104,half,52,"取消");
+        bool leave=b.action("confirm_leave",half+12,104,half,52,"确认离开",danger);
+        if(cancel||leave||ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight,false)||ImGui::IsKeyPressed(ImGuiKey_Escape,false)||
+           ImGui::IsKeyPressed(ImGuiKey_Backspace,false)){
+            s.leavePrompt=false;ImGui::CloseCurrentPopup();
+            if(leave){if(s.started)s.done=true;else s.closed=true;}
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);ImGui::PopStyleColor(2);
+}
+void panel(Session& s,TicoCore& single,const std::vector<SDL_GameController*>& pads,float scale){
+    switch(s.page){
+    case Page::Select: entryPage(s,single,Board{scale});break;
+    case Page::Browse: browsePage(s,Board{scale});break;
+    case Page::Address: {
+        heading("房间 IP 地址",scale);
 #ifdef __SWITCH__
-        if(button(s.ip)){
+        if(button("address",s.ip,scale)){
             SwkbdConfig kb{};if(R_SUCCEEDED(swkbdCreate(&kb,0))){swkbdConfigMakePresetDefault(&kb);swkbdConfigSetInitialText(&kb,s.ip);
             swkbdShow(&kb,s.ip,sizeof(s.ip));swkbdClose(&kb);}
         }
 #else
-        ImGui::InputText("##address",s.ip,sizeof(s.ip));
+        {
+            const ImVec2 extent{ImGui::GetContentRegionAvail().x,48*scale};
+            ImGui::SetNextItemWidth(extent.x);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{12*scale,(extent.y-ImGui::GetFontSize())*.5F});
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,8*scale);
+            const ui::ScopedTextField field(scale,ui::glassInk,extent);
+            ImGui::InputText("##address",s.ip,sizeof(s.ip),ImGuiInputTextFlags_AutoSelectAll);
+            ImGui::PopStyleVar(2);
+        }
 #endif
-        if(button("连接房间")){s.kind=Kind::Guest;s.page=Page::Confirm;}
-        if(button("返回"))s.page=Page::Select;
+        const float half=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)/2;
+        if(button("back","返回",scale,half))back(s);
+        ImGui::SameLine();
+        if(button("connect","连接房间",scale,half)){s.directJoin=false;s.kind=Kind::Guest;s.page=Page::Confirm;}
         break;
-    case Page::Confirm:
-        ImGui::TextWrapped("即将重启游戏，请确认游戏已保存。");
-        if(button("确认重启")){if(s.kind==Kind::Guest)beginRoom(s,single,false);else start(s,single);}
-        if(button("取消"))s.page=s.kind==Kind::Host?Page::Lobby:s.kind==Kind::Guest?Page::Address:Page::Select;
+    }
+    case Page::Confirm: {
+        heading("确认重启游戏",scale);
+        ImGui::TextWrapped("联机会重新启动当前游戏。请先确认卡带存档已保存。");
+        const float half=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)/2;
+        if(button("cancel","取消",scale,half))back(s);
+        ImGui::SameLine();
+        if(button("restart","确认重启",scale,half,false,true)){if(s.kind==Kind::Guest)beginRoom(s,single,false);else start(s,single);}
         break;
-    case Page::Lobby:
-        if(s.kind==Kind::Host)ImGui::Text("房间 IP   %s",s.roomAddress.c_str());
-        ImGui::TextUnformatted(s.kind==Kind::Host?"等待玩家加入":"等待房主开始游戏");
-        showRoster(s);
-        if(s.kind==Kind::Host&&s.players[1].peer>=0&&button("开始网络联机"))s.page=Page::Confirm;
-        if(button("离开房间"))s.closed=true;
-        break;
+    }
+    case Page::Lobby: roomPage(s,Board{scale});leaveDialog(s,scale);break;
     case Page::Pause:{
-        const bool missing=s.kind==Kind::Host&&std::any_of(s.players.begin()+1,s.players.begin()+s.count,[](auto& p){return p.peer<0;});
-        if(!s.ending&&!missing&&button("继续游戏")){s.page=Page::Game;s.next=Clock::now();s.message.clear();}
-        if(!s.ending&&button("按键映射"))s.page=Page::Mapping;
-        if(!s.ending&&button("退出游戏")){
+        heading("联机暂停",scale);
+        if(canResume(s)&&button("resume","继续游戏",scale))resume(s);
+        if(!s.ending&&button("mapping","按键映射",scale))s.page=Page::Mapping;
+        if(!s.ending&&button("exit","退出游戏",scale,0,false,true)){
             saveAll(s,true);s.ending=true;s.endStarted=Clock::now();
             if(s.kind!=Kind::Host)s.done=true;
         }
         if(s.ending){
             ImGui::TextUnformatted("正在等待客人确认卡带存档");
-            if(Clock::now()-s.endStarted>std::chrono::seconds(8)&&button("保留本地恢复副本并退出"))s.done=true;
+            if(Clock::now()-s.endStarted>std::chrono::seconds(8)&&button("recover","保留本地恢复副本并退出",scale))s.done=true;
         }
         break;
     }
-    case Page::Mapping:mapPage(s,pads);break;
+    case Page::Mapping:mapPage(s,pads,scale);break;
     case Page::Disconnected:
-        if(s.started&&s.kind==Kind::Guest&&button("重新连接")){
+        heading("连接已断开",scale);
+        if(s.started&&s.kind==Kind::Guest&&button("reconnect","重新连接",scale)){
             s.room=std::make_unique<Room>();s.room->join(s.ip);hello(s,single);s.page=Page::Lobby;s.message.clear();
         }
-        if(button("返回")){if(s.started)s.done=true;else s.closed=true;}
+        if(button("back","返回",scale))back(s);
         break;
     default:break;
     }
@@ -506,6 +775,14 @@ void draw(TicoCore& single,const std::vector<SDL_GameController*>& pads,VkComman
                 receive(s,{peer,Packet::Leave,{}},single,audio);
             }
         });
+        if(s.room&&s.kind==Kind::Host&&!s.started){
+            if(Clock::now()>=s.advertiseAt){
+                auto count=std::count_if(s.players.begin(),s.players.end(),[](const auto& p){return !p.name.empty();});
+                s.advertisement=Json{{"id",s.roomId},{"owner",s.players[0].name},{"game",woplay_host::title()},{"rom",s.romHash},{"count",count}}.dump();
+                s.advertiseAt=Clock::now()+std::chrono::milliseconds(300);
+            }
+            s.room->advertise(s.advertisement);
+        }
         if(s.ending&&std::all_of(s.players.begin()+1,s.players.begin()+s.count,[](auto& p){return p.peer<0||p.ack;}))s.done=true;
         if(s.page==Page::Claim)claim(s,pads);
         if(s.page==Page::Game){
@@ -518,27 +795,42 @@ void draw(TicoCore& single,const std::vector<SDL_GameController*>& pads,VkComman
         }
         if(s.started)picture(s,cmd);
         if(s.page==Page::Claim){
-            ImGui::SetNextWindowPos({size.x*.5f,size.y-8},ImGuiCond_Always,{.5f,1});
-            ImGui::Begin("##claim-exit",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings);
-            if(ImGui::Button("取消同屏联机"))s.done=true;
-            ImGui::End();
+            woplay_menu::drawGlassOverlay([&]{
+                const float scale=std::min(size.x/1280.f,size.y/720.f);
+                ImGui::SetNextWindowPos({size.x*.5f,size.y-16*scale},ImGuiCond_Always,{.5f,1});
+                ImGui::SetNextWindowSize({240*scale,48*scale});
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
+                ImGui::Begin("##claim-exit",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|
+                             ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoSavedSettings);
+                if(button("cancel","取消同屏联机",scale) || ImGui::IsKeyPressed(ImGuiKey_Escape,false) ||
+                   ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight,false))s.done=true;
+                ImGui::End();
+                ImGui::PopStyleVar();
+            });
         }
     }catch(const std::exception& e){s.message=e.what();s.page=s.started&&s.kind!=Kind::Guest?Page::Pause:Page::Disconnected;}
+    if(s.leavePrompt&&s.page!=Page::Lobby){
+        // The host may start or disconnect while a guest is deciding whether to leave.
+        auto& popups=ImGui::GetCurrentContext()->OpenPopupStack;
+        if(!popups.empty()&&popups.back().Window&&std::strcmp(popups.back().Window->Name,"##leave_link_room")==0)
+            ImGui::ClosePopupToLevel(popups.Size-1,false);
+        s.leavePrompt=false;
+    }
     if(s.page!=Page::Game&&s.page!=Page::Claim){
-        ImGui::SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Always,{.5f,.5f});
-        ImGui::SetNextWindowSize({size.x*.76f,0},ImGuiCond_Always);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{20.f,18.f});
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{10.f,8.f});
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,14.f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,7.f);
-        ImGui::PushStyleColor(ImGuiCol_TitleBgActive,IM_COL32(75,66,46,255));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg,IM_COL32(24,30,45,250));
-        ImGui::Begin("联机",nullptr,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings);
-        try{panel(s,single,pads);}catch(const std::exception& e){s.message=e.what();}
-        if(!s.message.empty())ImGui::TextWrapped("%s",s.message.c_str());
-        ImGui::End();
-        ImGui::PopStyleColor(2);
-        ImGui::PopStyleVar(4);
+        const auto page=s.page;
+        gbastation::menus::CoreSubpage subpage{
+            static_cast<int>(page),pageTitle(page),[&](float scale){
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{12*scale,10*scale});
+                try{panel(s,single,pads,scale);}catch(const std::exception& e){s.message=e.what();}
+                if(!s.message.empty())ImGui::TextWrapped("%s",s.message.c_str());
+                ImGui::PopStyleVar();
+            },{},s.capture>=0||s.leavePrompt
+        };
+        subpage.floating=true;
+        if(page==Page::Select||page==Page::Lobby||page==Page::Browse)
+            subpage.preferredSize={1050.f,page==Page::Browse?498.f:page==Page::Lobby?445.f:420.f};
+        if(page!=Page::Pause||canResume(s))subpage.back=[&,page]{if(s.page==page)back(s);};
+        woplay_menu::draw(&single,{0,0,size.x,size.y},{},&subpage);
     }
     ImGui::PopFont();
     if(s.closed)session.reset();

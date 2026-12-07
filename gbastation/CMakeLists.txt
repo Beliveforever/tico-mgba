@@ -62,7 +62,7 @@ target_include_directories(rcheevos PUBLIC "${ROOT}/rcheevos/include" PRIVATE "$
 target_compile_definitions(rcheevos PUBLIC RC_CLIENT_SUPPORTS_HASH)
 
 set(sources
-    link_play.cpp link_room.cpp session_host.cpp menu_host.cpp state_store.cpp menu_effects.cpp rewind_hud.cpp
+    shader_workspace.cpp link_play.cpp link_room.cpp session_host.cpp menu_host.cpp state_store.cpp menu_effects.cpp rewind_hud.cpp
     "${TICO}/TicoMain.cpp" "${TICO}/TicoCore.cpp" "${TICO}/UsbStorage.cpp"
     "${TICO}/TicoVulkan.cpp" "${TICO}/TicoShaderChain.cpp" "${TICO}/TicoSlang.cpp"
     "${TICO}/overlay/imgui_overlay.cpp" "${TICO}/overlay/overlay_ui.cpp" "${TICO}/overlay/ra_alerts.cpp"
@@ -87,13 +87,16 @@ else()
     add_executable(woplay-mgba ${sources})
 endif()
 target_include_directories(woplay-mgba PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
-    "${FRONTEND}/modules/rendering/src/effects" "${IMGUI}" "${IMGUI}/backends"
+    "${FRONTEND}/modules/frontend/src/online" "${FRONTEND}/modules/rendering/src/effects" "${IMGUI}" "${IMGUI}/backends"
     "${FRONTEND}/third_party/json/include/nlohmann"
     "${TICO}" "${TICO}/deps" "${TICO}/deps/volk" "${TICO}/deps/vulkan-headers"
     "${TICO}/deps/SPIRV-Reflect" "${ROOT}/src/platform/libretro"
     "${LRC}/include")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/module/module.json")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/module/module.json" module_manifest)
+string(JSON module_version GET "${module_manifest}" version)
 target_compile_definitions(woplay-mgba PRIVATE WOPLAY_HOST IMGUI_IMPL_VULKAN_NO_PROTOTYPES
-    TICO_APP_VERSION="3.0.2-woplay.11")
+    TICO_APP_VERSION="${module_version}")
 if(WOPLAY_EMBEDDED_IOS)
     target_link_libraries(woplay-mgba PRIVATE gbs::menus)
 else()
@@ -123,7 +126,7 @@ if(GBS_PLATFORM STREQUAL "switch")
     file(GLOB_RECURSE tico_romfs_assets CONFIGURE_DEPENDS
         "${TICO}/assets/*" "${TICO}/fonts/*" "${TICO}/lang/*" "${TICO}/shaders/*")
     add_custom_command(OUTPUT core.nacp
-        COMMAND "${NACPTOOL}" --create "WoPlay mGBA" "WoPlay" "3.0.2" core.nacp VERBATIM)
+        COMMAND "${NACPTOOL}" --create "WoPlay mGBA" "WoPlay" "${module_version}" core.nacp VERBATIM)
     add_custom_command(OUTPUT woplay-mgba.nro
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${TICO_ROMFS}/module"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${TICO}/assets" "${TICO_ROMFS}/assets"
@@ -150,7 +153,7 @@ elseif(GBS_PLATFORM STREQUAL "windows")
     get_filename_component(sodium_bin "${sodium_library_dir}/../bin" ABSOLUTE)
     get_filename_component(compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
     target_compile_definitions(woplay-mgba PRIVATE VK_NO_PROTOTYPES NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(woplay-mgba PRIVATE ws2_32 z SDL2::SDL2main SDL2::SDL2 SDL2_mixer::SDL2_mixer
+    target_link_libraries(woplay-mgba PRIVATE crypt32 ws2_32 z SDL2::SDL2main SDL2::SDL2 SDL2_mixer::SDL2_mixer
         CURL::libcurl LibArchive::LibArchive PkgConfig::SODIUM)
     install(TARGETS woplay-mgba RUNTIME_DEPENDENCY_SET mgba_runtime RUNTIME DESTINATION .)
     install(RUNTIME_DEPENDENCY_SET mgba_runtime
@@ -232,7 +235,7 @@ else()
     message(FATAL_ERROR "WoPlay mGBA does not have a build for ${GBS_PLATFORM}")
 endif()
 
-install(FILES module/module.json "${TICO}/module/settings.json" DESTINATION .)
+install(FILES module/module.json icon.png "${TICO}/module/settings.json" DESTINATION .)
 install(DIRECTORY "${TICO}/lang" "${TICO}/shaders" "${TICO}/module/gamelists" DESTINATION .)
 install(DIRECTORY "${FRONTEND}/assets/fonts" DESTINATION ui/assets)
 install(FILES "${FRONTEND}/assets/frontend/focus_ring_gradient.png"

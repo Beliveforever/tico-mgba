@@ -15,6 +15,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
+#include <set>
+#include <stdexcept>
 #include <sstream>
 #include <sys/stat.h>
 
@@ -44,6 +47,7 @@ std::string ResolvePath(const std::string &dir, const std::string &rel)
     else
         joined = dir + rel;
 
+    std::replace(joined.begin(), joined.end(), '\\', '/');
     // Keep a device prefix such as "sdmc:" out of the segment walk.
     std::string prefix;
     size_t colon = joined.find(":/");
@@ -74,12 +78,13 @@ std::string ResolvePath(const std::string &dir, const std::string &rel)
 
 bool ReadFile(const std::string &path, std::string &out)
 {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f.good())
         return false;
     std::stringstream ss;
     ss << f.rdbuf();
     out = ss.str();
+    if (out.compare(0, 3, "\xEF\xBB\xBF") == 0) out.erase(0, 3);
     return true;
 }
 
@@ -159,6 +164,13 @@ bool ParseConfig(const std::string &path, Config &config, std::string &error, in
         return false;
     }
     const std::string dir = DirOf(path);
+    auto extension=std::filesystem::u8path(path).extension().string();
+    std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return std::tolower(c);});
+    if(extension==".slang"){
+        config["shaders"]={"1",dir};
+        config["shader0"]={std::filesystem::u8path(path).filename().u8string(),dir};
+        return true;
+    }
 
     std::stringstream ss(text);
     std::string line;
@@ -342,8 +354,16 @@ void MergeParameters(Preset &preset, const Config &config)
     {
         for (Parameter &p : pass.source.parameters)
         {
+            if (pass.layer) {
+                p.id="Layer"+std::to_string(pass.layer)+"_"+p.id;
+                p.description=std::to_string(pass.layer)+" · "+p.description;
+            }
             if (const ConfigValue *v = Find(config, p.id))
+            {
                 p.value = std::clamp((float)atof(v->value.c_str()), p.minimum, p.maximum);
+                // Resetting per-game edits restores the value authored in the preset.
+                p.initial = p.value;
+            }
             auto it = std::find_if(preset.parameters.begin(), preset.parameters.end(),
                                    [&](const Parameter &q) { return q.id == p.id; });
             if (it == preset.parameters.end())
@@ -540,6 +560,78 @@ void WriteCache(const std::string &path, const CompiledPass &in)
 // Public API
 //==============================================================================
 
+void SaveCombinedPreset(const std::string& output, const std::vector<std::string>& inputs,
+                        const std::map<std::string,float>& parameters, const std::string& layers,
+                        const std::vector<int>& sourceLayers)
+{
+    namespace fs = std::filesystem;
+    std::map<std::string,std::string> values;
+    std::set<std::string> textures;
+    int passes = 0;
+    unsigned lastLayer=0;
+    for (size_t inputIndex=0;inputIndex<inputs.size();++inputIndex) {
+        const auto& input=inputs[inputIndex];
+        Config config;
+        std::string error;
+        Preset preset;
+        if (!LoadPreset(input,preset,error) || !ParseConfig(input,config,error,0))
+            throw std::runtime_error(error);
+        auto relative = [&](const ConfigValue& item) {
+            const auto source=fs::u8path(ResolvePath(item.dir,item.value));
+            const auto rel=source.lexically_relative(fs::u8path(output).parent_path());
+            return (rel.empty()?source:rel).generic_u8string();
+        };
+
+        for (const auto& texture : preset.textures) {
+            auto path = relative(config.at(texture.name));
+            if (!textures.insert(texture.name).second && values.at(texture.name)!=path)
+                throw std::runtime_error("叠加的纹理名称冲突：" + texture.name);
+            values[texture.name]=path;
+            for (auto suffix : {"_linear","_mipmap","_wrap_mode"})
+                if (auto item=Find(config,texture.name+suffix)) values[texture.name+suffix]=item->value;
+        }
+        const bool grouped=inputs.size()>1 || preset.passes.front().layer!=0;
+        unsigned layerOffset=lastLayer;
+        for (size_t i=0;i<preset.passes.size();++i) {
+            const auto& pass=preset.passes[i];
+            unsigned layer=grouped?layerOffset+std::max(1u,pass.layer):0;
+            if(!sourceLayers.empty()){
+                int source=sourceLayers.at(inputIndex);
+                if(source>=0 && unsigned(source)!=pass.layer)continue;
+                layer=inputs.size()>1?unsigned(inputIndex+1):0;
+            }
+            if(layer)values["woplay_layer"+std::to_string(passes)]=std::to_string(layer);
+            lastLayer=std::max(lastLayer,layer);
+            for(const auto& param:pass.source.parameters){
+                auto rawId=pass.layer?param.id.substr(param.id.find('_')+1):param.id;
+                auto key=layer?"Layer"+std::to_string(layer)+"_"+rawId:rawId;
+                auto edit=parameters.find(sourceLayers.empty()?param.id:key);
+                values[key]=std::to_string((!sourceLayers.empty()||inputIndex==0) && edit!=parameters.end()?edit->second:param.value);
+            }
+            for (auto key : {"shader","alias","filter_linear","wrap_mode","texture_wrap_mode","mipmap_input",
+                             "float_framebuffer","srgb_framebuffer","frame_count_mod","scale_type","scale_type_x",
+                             "scale_type_y","scale","scale_x","scale_y"}) {
+                if (auto item=Find(config,std::string(key)+std::to_string(i)))
+                    values[std::string(key)+std::to_string(passes)] = std::string_view(key)=="shader" ? relative(*item) : item->value;
+            }
+            ++passes;
+        }
+    }
+    if (!passes) throw std::runtime_error("请先选择着色器");
+
+    std::ostringstream text;
+    if (!layers.empty()) text << "#woplay-layers " << layers << '\n';
+    text << "shaders = " << passes << '\n';
+    if (!textures.empty()) {
+        std::string names;
+        for (auto& name:textures) names+=(names.empty()?"":";")+name;
+        values["textures"]=names;
+    }
+    for (auto& [key,value]:values) text << key << " = \"" << value << "\"\n";
+    const auto bytes=text.str();
+    if (!TicoSafeFile::Write(output,bytes.data(),bytes.size(),1)) throw std::runtime_error("预设写入失败");
+}
+
 bool LoadPreset(const std::string &path, Preset &out, std::string &error)
 {
     out = {};
@@ -569,6 +661,7 @@ bool LoadPreset(const std::string &path, Preset &out, std::string &error)
         pass.path = ResolvePath(shader->dir, shader->value);
 
         auto get = [&](const std::string &key) -> const ConfigValue * { return Find(config, key + n); };
+        if (auto v=get("woplay_layer")) pass.layer=std::clamp(atoi(v->value.c_str()),0,1024);
         if (auto v = get("alias"))
             pass.alias = v->value;
         if (auto v = get("filter_linear"))

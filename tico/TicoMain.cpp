@@ -1,3 +1,4 @@
+#include "../gbastation/core_identity.hpp"
 /// @file TicoMain.cpp
 /// @brief Entry point for tico-integrated mgba NRO
 /// Sets up SDL/Vulkan/ImGui and runs the main loop
@@ -203,9 +204,18 @@ static void CloseControllers()
 
 static void RefreshControllers()
 {
+#ifndef WOPLAY_GBA_LINK
+    // Keep an attached pad in its seat when a different pad is unplugged.
+    for (auto& controller : g_controllers) {
+        if (controller && !SDL_GameControllerGetAttached(controller)) {
+            SDL_GameControllerClose(controller);
+            controller = nullptr;
+        }
+    }
+#else
     CloseControllers();
-
     g_controllers.clear();
+#endif
     int joystickCount = SDL_NumJoysticks();
 
     for (int i = 0; i < joystickCount; ++i)
@@ -213,6 +223,15 @@ static void RefreshControllers()
         if (!SDL_IsGameController(i))
             continue;
 
+#ifndef WOPLAY_GBA_LINK
+        const auto id = SDL_JoystickGetDeviceInstanceID(i);
+        const bool assigned = std::any_of(g_controllers.begin(),g_controllers.end(),[id](SDL_GameController* pad) {
+            return pad && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == id;
+        });
+        if (assigned) continue;
+        const auto vacant = std::find(g_controllers.begin(), g_controllers.end(), nullptr);
+        if (vacant == g_controllers.end() && g_controllers.size() >= TicoInputPorts) continue;
+#endif
         SDL_GameController *controller = SDL_GameControllerOpen(i);
         if (!controller)
         {
@@ -220,6 +239,10 @@ static void RefreshControllers()
             continue;
         }
 
+#ifndef WOPLAY_GBA_LINK
+        if (vacant != g_controllers.end()) *vacant = controller;
+        else
+#endif
         g_controllers.push_back(controller);
     }
 
@@ -318,7 +341,7 @@ bool InitWindow()
         height = display.h;
     }
 #endif
-    g_window = SDL_CreateWindow(woplay_host::active() ? "WoPlay - mGBA" : "mgba",
+    g_window = SDL_CreateWindow(woplay_host::active() ? "WoPlay - " WOPLAY_CORE_NAME : WOPLAY_CORE_NAME,
                                 x, y, width, height, flags);
 
     if (!g_window)
@@ -454,6 +477,8 @@ bool InitImGui()
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    ImGui::GetIO().ConfigErrorRecoveryEnableTooltip = false;
+    ImGui::GetIO().ConfigDebugHighlightIdConflicts = false;
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
@@ -988,11 +1013,11 @@ static void ApplyShaderPreset()
     const std::string wanted = woplay_host::shaderEnabled() ? ShaderPreset() : std::string{};
     if (!g_chain)
         return;
-    static std::uint64_t appliedRevision = 0;
+    static std::uint64_t appliedRevision = 0, appliedFileRevision = 0;
     static std::string failedPreset;
     static std::uint64_t failedRevision = 0;
     const auto revision = woplay_host::displayConfigRevision();
-    if (wanted == g_activePreset) {
+    if (wanted == g_activePreset && appliedFileRevision == woplay_host::shaderFileRevision()) {
         if (woplay_host::active() && revision != appliedRevision) {
             appliedRevision = revision;
             OnShaderLoaded();
@@ -1012,6 +1037,7 @@ static void ApplyShaderPreset()
     if (g_chain->LoadPreset(wanted, error))
     {
         g_activePreset = wanted;
+        appliedFileRevision=woplay_host::shaderFileRevision();
         appliedRevision = revision;
         OnShaderLoaded();
         return;
@@ -1082,6 +1108,9 @@ static void CloseMenu()
     if (!g_menuOpen)
         return;
     g_menuOpen = false;
+#ifdef WOPLAY_SNES9X
+    if (g_core && g_core->UsingMouse()) SDL_GetRelativeMouseState(nullptr,nullptr);
+#endif
     if (woplay_host::active()) {
         g_waitGameInput = true;
         woplay_menu::visible(false);
@@ -1305,7 +1334,7 @@ static void RunMenuAction()
     }
 }
 
-static void UpdateHud(float deltaTime, int emulatedFrames)
+static void UpdateHud(float deltaTime, int emulatedFrames,bool backward)
 {
     g_hudFrames+=woplay_host::active()?emulatedFrames:1;
     g_hudSeconds += deltaTime;
@@ -1324,7 +1353,7 @@ static void UpdateHud(float deltaTime, int emulatedFrames)
         stats.rendered_height = g_core->GetFrameHeight();
     }
     if (woplay_host::active()) {
-        if (!g_menuOpen && g_core) woplay_menu::hud(stats.fps, stats.rendered_width, stats.rendered_height, stats.fast_forward);
+        if (!g_menuOpen && g_core) woplay_menu::hud(stats.fps, stats.rendered_width, stats.rendered_height, stats.fast_forward,backward);
     } else OverlayUI::SetHudStats(stats);
 }
 
@@ -1426,9 +1455,11 @@ static ImVec4 DrawGame(VkCommandBuffer cmd, ImDrawList *dl, ImVec2 displaySize)
     const auto outputH = std::clamp(configured.w,1.F,displaySize.y);
     const ImTextureID tex = g_chain->Process(cmd, (uint32_t)outputW, (uint32_t)outputH, ar,
                                              g_core ? g_core->GetFPS() : 60.0);
+    const bool below = woplay_host::active() && woplay_host::displaySetting("overlayLayer") == "below";
+    if (below) woplay_menu::drawOverlay(*dl,displaySize);
     if (tex != ImTextureID_Invalid)
         dl->AddImage(tex, ImVec2(rect.x, rect.y), ImVec2(rect.x + rect.z, rect.y + rect.w));
-    if (woplay_host::active()) woplay_menu::drawOverlay(*dl,displaySize);
+    if (!below && woplay_host::active()) woplay_menu::drawOverlay(*dl,displaySize);
 #if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
     if (woplay_host::active() && !g_menuOpen && !g_rewindHud.active()) DrawTouchControls(*dl, displaySize);
 #endif
@@ -1644,12 +1675,40 @@ struct ButtonMapping
     unsigned retroId;
 };
 static const ButtonMapping kButtonMappings[] = {
+#ifdef WOPLAY_GENESIS
+    {"map_a", "Y", RETRO_DEVICE_ID_JOYPAD_Y},
+    {"map_b", "B", RETRO_DEVICE_ID_JOYPAD_B},
+    {"map_c", "A", RETRO_DEVICE_ID_JOYPAD_A},
+    {"map_x", "L", RETRO_DEVICE_ID_JOYPAD_L},
+    {"map_y", "X", RETRO_DEVICE_ID_JOYPAD_X},
+    {"map_z", "R", RETRO_DEVICE_ID_JOYPAD_R},
+#else
     {"map_a", "A", RETRO_DEVICE_ID_JOYPAD_A},
     {"map_b", "B", RETRO_DEVICE_ID_JOYPAD_B},
+#ifdef WOPLAY_FCEUMM
+    {"map_turbo_a", "X", RETRO_DEVICE_ID_JOYPAD_X},
+    {"map_turbo_b", "Y", RETRO_DEVICE_ID_JOYPAD_Y},
+    {"map_fds_side", "L", RETRO_DEVICE_ID_JOYPAD_L},
+    {"map_fds_insert", "R", RETRO_DEVICE_ID_JOYPAD_R},
+    {"map_coin", "ZL", RETRO_DEVICE_ID_JOYPAD_R2},
+#else
+#if defined(WOPLAY_SNES9X) || defined(WOPLAY_DISC_CORE)
+    {"map_x", "X", RETRO_DEVICE_ID_JOYPAD_X},
+    {"map_y", "Y", RETRO_DEVICE_ID_JOYPAD_Y},
+#endif
     {"map_l", "L", RETRO_DEVICE_ID_JOYPAD_L},
     {"map_r", "R", RETRO_DEVICE_ID_JOYPAD_R},
+#endif
+#endif
     {"map_start", "Plus", RETRO_DEVICE_ID_JOYPAD_START},
+#ifdef WOPLAY_GENESIS
+    {"map_mode", "Minus", RETRO_DEVICE_ID_JOYPAD_SELECT},
+#elif defined(WOPLAY_SATURN)
+    {"map_lt", "ZL", RETRO_DEVICE_ID_JOYPAD_L2},
+    {"map_rt", "ZR", RETRO_DEVICE_ID_JOYPAD_R2},
+#else
     {"map_select", "Minus", RETRO_DEVICE_ID_JOYPAD_SELECT},
+#endif
     {"map_up", "Up", RETRO_DEVICE_ID_JOYPAD_UP},
     {"map_down", "Down", RETRO_DEVICE_ID_JOYPAD_DOWN},
     {"map_left", "Left", RETRO_DEVICE_ID_JOYPAD_LEFT},
@@ -1664,7 +1723,7 @@ struct HotkeyDefinition { const char* key; const char* fallback; const char* key
 constexpr HotkeyDefinition hotkeyDefinitions[]={
     {"menu_hotkey",menuDefaultBinding,menuKeyboardBinding}, {"quick_save_hotkey","ZR+A","Key:F5"},
     {"quick_load_hotkey","ZR+B","Key:F8"}, {"screenshot_hotkey","None",nullptr},
-    {"fast_forward_hotkey","StickL",nullptr}, {"rewind_hotkey","StickR",nullptr},
+    {"fast_forward_hotkey","StickL",nullptr}, {"rewind_hotkey","StickR","Key:R"},
     {"rapid_fire_hotkey","None",nullptr}, {"turbo_a_hotkey","None",nullptr}, {"turbo_b_hotkey","None",nullptr}
 };
 struct HotkeyInput {
@@ -1688,7 +1747,23 @@ HotkeyInput ReadHotkey(std::string_view binding,uint32_t held){
     HotkeyInput input;
     const auto chord=gbastation::input_binding::heldChord(binding,[&](std::string_view token){
         const auto bit=SwitchBitFor(token);
-        return bit?(held&bit)!=0:gbastation::ui::keyboardBindingDown(token);
+        if(bit) return (held&bit)!=0;
+#if defined(_WIN32)
+        // The game keeps running between UI frames. Sample the physical SDL
+        // key state as well so hotkeys work before the first menu frame.
+        if (token.substr(0,4)=="Key:") {
+            static std::map<std::string,SDL_Scancode,std::less<>> scancodes;
+            const auto name=token.substr(4);
+            auto found=scancodes.find(name);
+            if(found==scancodes.end()){
+                const std::string key(name);
+                found=scancodes.emplace(key,SDL_GetScancodeFromName(key.c_str())).first;
+            }
+            if (found->second!=SDL_SCANCODE_UNKNOWN && SDL_GetKeyboardFocus() &&
+                SDL_GetKeyboardState(nullptr)[found->second]) return true;
+        }
+#endif
+        return gbastation::ui::keyboardBindingDown(token);
     });
     input.down=!chord.empty();
     input.buttons=gbastation::input_binding::chordSize(chord);
@@ -1732,6 +1807,10 @@ bool UpdateWoPlayHotkeys(uint32_t held,uint32_t& consumed,std::vector<std::strin
     for(int i=0;i<HotkeyCount;++i){
         priority[i]=i;
         if(inMenu&&i!=Menu)continue;
+#if defined(WOPLAY_PSP) || defined(WOPLAY_SATURN)
+        // These disc hosts do not expose rewind in their WoPlay modules.
+        if (i==Rewind) continue;
+#endif
         const auto& def=hotkeyDefinitions[i];
         const auto binding=woplay_host::option(def.key,def.fallback);
         if(lastHotkeyBindings[i]!=binding){
@@ -1798,10 +1877,11 @@ bool UpdateWoPlayHotkeys(uint32_t held,uint32_t& consumed,std::vector<std::strin
         return false;
     }
     const auto& menuInput=samples[Menu];
-    const bool scopeShortcut=woplay_menu::settingShortcuts()&&menuInput.buttons==1&&
-        (menuInput.pad==SwitchBitFor("Y")||menuInput.pad==SwitchBitFor("Minus")||
-         (!menuInput.keys.empty()&&(menuInput.keys.front()=="Key:Y"||menuInput.keys.front()=="Key:Minus"||
-                                    menuInput.keys.front()=="Key:KeypadSubtract")));
+    const bool menuOnY=menuInput.pad==SwitchBitFor("Y")||(!menuInput.keys.empty()&&menuInput.keys.front()=="Key:Y");
+    const bool menuOnMinus=menuInput.pad==SwitchBitFor("Minus")||(!menuInput.keys.empty()&&
+        (menuInput.keys.front()=="Key:Minus"||menuInput.keys.front()=="Key:KeypadSubtract"));
+    const bool scopeShortcut=pressed[Menu]&&menuInput.buttons==1&&(menuOnY||menuOnMinus)&&
+        woplay_menu::settingShortcuts(menuOnY);
     const bool markShortcut=woplay_menu::memoryMarkShortcut()&&menuInput.buttons==1&&
         (menuInput.pad==SwitchBitFor("X")||(!menuInput.keys.empty()&&menuInput.keys.front()=="Key:X"));
     if(pressed[Menu]&&g_core&&!scopeShortcut&&!markShortcut&&!woplay_menu::bindingActive()){
@@ -2236,7 +2316,7 @@ static void ShowLibrary()
         TicoCore::StopRumble();
     }
     StopFastForward();
-    OverlayUI::SetGameTitle("mGBA");
+    OverlayUI::SetGameTitle(WOPLAY_CORE_NAME);
     OverlayConfig::SetGame(std::string()); // the library has no game settings
     OverlayUI::SetLibraryMode(true);
     if (g_menuOpen)
@@ -2246,7 +2326,7 @@ static void ShowLibrary()
 
 void HandleInput()
 {
-    SDL_GameController *controllers[4] = {nullptr, nullptr, nullptr, nullptr};
+    SDL_GameController *controllers[TicoInputPorts] = {};
     int numControllers = 0;
 
     if (g_controllersDirty)
@@ -2254,14 +2334,15 @@ void HandleInput()
         RefreshControllers();
     }
 
-    for (size_t i = 0; i < std::min<size_t>(4,g_controllers.size()); ++i)
+    for (size_t i = 0; i < std::min<size_t>(TicoInputPorts,g_controllers.size()); ++i)
     {
-        if (g_controllers[i])
-            controllers[numControllers++] = g_controllers[i];
+        controllers[numControllers++] = g_controllers[i];
     }
 
 #ifdef WOPLAY_HOST
+#ifdef WOPLAY_GBA_LINK
     if(linkplay::active())return;
+#endif
 #endif
     RunMenuAction();
     if (!g_running)
@@ -2320,10 +2401,17 @@ void HandleInput()
         const uint32_t ffButton = woplay_host::active()?hotkeyButtons:UpdateFastForward(pad);
         const bool analogDpad = OverlayConfig::GetConfigValue("analog_dpad", "enabled") != "disabled";
 
-        for (int p=0; p<std::max(woplay_host::active()?1:0,numControllers); ++p)
+#if defined(WOPLAY_SNES9X) || defined(WOPLAY_SATURN)
+        constexpr int keyboardPorts = TicoInputPorts;
+#elif defined(WOPLAY_FCEUMM) || defined(WOPLAY_GENESIS)
+        constexpr int keyboardPorts = 2;
+#else
+        constexpr int keyboardPorts = 1;
+#endif
+        for (int p=0; p<std::max(woplay_host::active()?keyboardPorts:0,numControllers); ++p)
         {
             SDL_GameController *controller=p<numControllers?controllers[p]:nullptr;
-            if(!controller&&p>0)continue;
+            if(!controller && p>=keyboardPorts)continue;
             uint32_t held=controller?SwitchButtonsHeld(controller):0;
 #if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
             if (p == 0) held |= TouchButtonsHeld();
@@ -2337,14 +2425,52 @@ void HandleInput()
                 if (directions&SwitchBit(SwitchButton::LStickRight)) held |= SwitchBit(SwitchButton::Right);
             }
 
+#ifdef WOPLAY_PSP
+            if (p != 0) continue;
+#endif
+#if defined(WOPLAY_PSP) || defined(WOPLAY_SATURN) || defined(WOPLAY_SNES9X)
+            for (unsigned axis=0;axis<2;++axis) {
+                int16_t value = controller ? SDL_GameControllerGetAxis(controller,
+                    axis == 0 ? SDL_CONTROLLER_AXIS_LEFTX : SDL_CONTROLLER_AXIS_LEFTY) : 0;
+#ifdef WOPLAY_PSP
+                const auto directionHeld = [&](const char* key, const char* fallback) {
+                    return MappingHeld(OverlayConfig::GetConfigValue(key,fallback),held & ~ffButton,true,nullptr,&hotkeyKeys);
+                };
+                const bool minus = axis == 0 ? directionHeld("map_analog_left","Key:A") : directionHeld("map_analog_up","Key:W");
+                const bool plus = axis == 0 ? directionHeld("map_analog_right","Key:D") : directionHeld("map_analog_down","Key:S");
+                if (minus || plus) value = int16_t((int(plus) - int(minus))*32767);
+#endif
+                g_core->SetAnalogState(p,0,axis,value);
+            }
+#endif
             if(p==0)held&=~ffButton;
 
             // Controls > Button mapping: each GBA button on its Switch button.
             for (const ButtonMapping &mapping : kButtonMappings)
             {
-                const bool pressed=MappingHeld(OverlayConfig::GetConfigValue(mapping.key,mapping.fallback),
-                    held,p==0,nullptr,&hotkeyKeys);
+                const char* key=mapping.key;
+#if defined(WOPLAY_FCEUMM) || defined(WOPLAY_SNES9X) || defined(WOPLAY_SATURN) || defined(WOPLAY_GENESIS)
+                const std::string playerKey = p ? "p" + std::to_string(p+1) + "_" + key : key;
+                key = playerKey.c_str();
+#endif
+                const auto binding = OverlayConfig::GetConfigValue(key,mapping.fallback);
+                const bool pressed=MappingHeld(binding,
+                    held,p<keyboardPorts,nullptr,&hotkeyKeys);
                 g_core->SetInputState(p,mapping.retroId,pressed);
+#ifdef WOPLAY_SATURN
+                if (controller && (mapping.retroId == RETRO_DEVICE_ID_JOYPAD_L2 || mapping.retroId == RETRO_DEVICE_ID_JOYPAD_R2)) {
+                    // Preserve partial travel for a mapped physical trigger. A digital binding uses full travel.
+                    int16_t pressure = 0;
+                    for (const auto button : {SwitchButton::ZL, SwitchButton::ZR}) {
+                        if (p == 0 && (ffButton & SwitchBit(button))) continue;
+                        const bool left = button == SwitchButton::ZL;
+                        if (gbastation::input_binding::includesChord(binding, left ? "ZL" : "ZR"))
+                            pressure = std::max(pressure, SDL_GameControllerGetAxis(controller,
+                                left ? SDL_CONTROLLER_AXIS_TRIGGERLEFT : SDL_CONTROLLER_AXIS_TRIGGERRIGHT));
+                    }
+                    g_core->SetAnalogState(p,RETRO_DEVICE_INDEX_ANALOG_BUTTON,mapping.retroId,pressure);
+                }
+#endif
 #ifdef WOPLAY_HOST
                 if(woplay_host::active()&&p==0&&rapidEnabled){
                     const auto action=std::find(rapidActions.begin(),rapidActions.end(),mapping.retroId);
@@ -2388,11 +2514,12 @@ void Render()
     ImGui::GetIO().DisplaySize = ImVec2((float)logW, (float)logH);
     ImGui::GetIO().DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
 #endif
-    bool rewindVisible = false;
+    bool rewindVisible = false, rewindActive = false;
 #ifdef WOPLAY_HOST
     rewindVisible = g_rewindHud.active();
+    rewindActive = rewinding;
 #endif
-    #ifdef WOPLAY_HOST
+    #if defined(WOPLAY_HOST) && defined(WOPLAY_GBA_LINK)
     if(linkplay::active()){
         woplay_menu::input(linkplay::menuController(g_controllers));
         FeedMenuTouch();
@@ -2409,11 +2536,13 @@ void Render()
     ImGui::NewFrame();
 
 #ifdef WOPLAY_HOST
+    if(woplay_host::active())woplay_menu::beginEffectFrame();
+#endif
+#if defined(WOPLAY_HOST) && defined(WOPLAY_GBA_LINK)
     if(linkplay::active()&&g_core){
         if(!linkplay::playing()){
             auto size=ImGui::GetIO().DisplaySize;
             DrawGame(cmd,ImGui::GetBackgroundDrawList(),size);
-            ImGui::GetBackgroundDrawList()->AddRectFilled({0,0},size,IM_COL32(10,14,23,175));
         }
         linkplay::draw(*g_core,g_controllers,cmd,[](const int16_t* data,size_t count,unsigned rate){
             g_audio.SetCoreSampleRate(rate);
@@ -2422,7 +2551,11 @@ void Render()
         if(linkplay::playing())woplay_host::frame();
         if(linkplay::finished())g_running=false;
         ImGui::Render();
-        if(cmd)TicoVulkan::EndFrame(ImGui::GetDrawData());
+        if(cmd) {
+            auto* data = ImGui::GetDrawData();
+            woplay_menu::prepareEffects(cmd,*data);
+            TicoVulkan::EndFrame(data);
+        }
         return;
     }
 #endif
@@ -2478,7 +2611,7 @@ void Render()
 
     ApplyShaderPreset();
     const auto gameFrame = DrawGame(cmd, ImGui::GetBackgroundDrawList(), displaySize);
-    if(!rewindVisible)UpdateHud(ImGui::GetIO().DeltaTime,emulatedFrames);
+    if(!rewindVisible)UpdateHud(ImGui::GetIO().DeltaTime,emulatedFrames,rewindActive);
     if (woplay_host::active()) {
         woplay_menu::draw(g_core.get(),gameFrame,[gameFrame](ImVec2 point) {
             if(g_lastFrame.data.empty()||!g_lastFrame.width||!g_lastFrame.height||gameFrame.z<=0||gameFrame.w<=0)
@@ -2602,7 +2735,7 @@ int main(int argc, char *argv[])
     std::setlocale(LC_ALL, "");
 #ifdef WOPLAY_HOST
     try {
-#ifdef WOPLAY_EMBEDDED_IOS
+#if defined(WOPLAY_EMBEDDED_IOS) || !defined(WOPLAY_GBA_LINK)
         if (!woplay_host::initialize(argc, argv)) return 2;
 #else
         woplay_host::initialize(argc, argv);
@@ -2614,7 +2747,7 @@ int main(int argc, char *argv[])
     }
 #endif
     tico::UseShaderCacheDir(woplay_host::active() ? woplay_host::directory("cache") + "/mesa"
-                                                  : "sdmc:/tico/system/mgba/cache/mesa");
+                                                  : "sdmc:/tico/system/" WOPLAY_CORE_ID "/cache/mesa");
     Logger::Instance().ResetLogFile();
 
     g_running = true;
@@ -2651,7 +2784,7 @@ int main(int argc, char *argv[])
     UsbStorage::Init();
 #endif
 
-    LOG_INFO("HOME", "mgba starting (slug: %s)...", TicoConfig::CURRENT_SLUG.c_str());
+    LOG_INFO("HOME", WOPLAY_CORE_NAME " starting (slug: %s)...", TicoConfig::CURRENT_SLUG.c_str());
 
     LOG_INFO("HOME", "Calling InitWindow...");
     if (!InitWindow())
@@ -2852,7 +2985,7 @@ int main(int argc, char *argv[])
     }
 
     LOG_INFO("HOME", "Starting cleanup...");
-#ifdef WOPLAY_HOST
+#if defined(WOPLAY_HOST) && defined(WOPLAY_GBA_LINK)
     if(linkplay::playing())g_woplayAutoSaved=true;
     TicoVulkan::WaitIdle();
     if(!linkplay::shutdown())woplayError="Could not write multiplayer cartridge saves";

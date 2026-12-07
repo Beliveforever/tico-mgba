@@ -177,6 +177,7 @@
             {
               "key": "mgba_solar_sensor_level",
               "label": "settings_mgba_solar_sensor",
+              "description": "settings_mgba_solar_help",
               "type": "enum",
               "default": "0",
               "choices": [
@@ -1086,7 +1087,7 @@
               "key": "rewind_hotkey",
               "label": "settings_mgba_rewind_hotkey",
               "type": "binding",
-              "default": "StickR"
+              "default": "StickR|Key:R"
             },
             {
               "key": "rapid_fire_hotkey",

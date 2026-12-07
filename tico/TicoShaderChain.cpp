@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include "TicoSafeFile.h"
+#include <cstdio>
 
 #define CHAIN_TAG "SHADER"
 
@@ -57,6 +59,7 @@ struct Target
 {
     Image img;
     VkImageView rtView = VK_NULL_HANDLE; // mip 0, for the framebuffer
+    VkImageView displayView = VK_NULL_HANDLE;
     VkFramebuffer fb = VK_NULL_HANDLE;
     ImTextureID imguiId = ImTextureID_Invalid;
 };
@@ -73,6 +76,7 @@ void DestroyTarget(Target &t)
         VkDevice dev = TicoVulkan::Ctx().device;
         if (copy.fb)
             vkDestroyFramebuffer(dev, copy.fb, nullptr);
+        if(copy.displayView)vkDestroyImageView(dev,copy.displayView,nullptr);
         if (copy.rtView)
             vkDestroyImageView(dev, copy.rtView, nullptr);
         TicoVulkan::DestroyImage(copy.img);
@@ -448,7 +452,9 @@ bool CreatePassPipeline(PassRuntime &p, const TicoSlang::CompiledPass &compiled,
 bool LoadLut(VkCommandBuffer cmd, Lut &lut, const std::string &path, std::string &error)
 {
     int w, h, ch;
-    unsigned char *pixels = stbi_load(path.c_str(), &w, &h, &ch, 4);
+    auto* stream=TicoSafeFile::Open(path,"rb");
+    auto* pixels=stream?stbi_load_from_file(stream,&w,&h,&ch,4):nullptr;
+    if(stream)std::fclose(stream);
     if (!pixels)
     {
         error = "Cannot load texture " + path;
@@ -638,6 +644,14 @@ bool TicoShaderChain::LoadPreset(const std::string &path, std::string &error)
             return false;
         }
         p.refl = compiled.reflection;
+        if(p.cfg.layer){
+            const auto prefix="Layer"+std::to_string(p.cfg.layer)+"_";
+            for(auto& member:p.refl.members){
+                const auto id=prefix+member.name;
+                if(std::any_of(p.cfg.source.parameters.begin(),p.cfg.source.parameters.end(),
+                    [&](const auto& param){return param.id==id;}))member.name=id;
+            }
+        }
         if (p.refl.pushSize > TicoVulkan::Ctx().props.limits.maxPushConstantsSize)
         {
             error = p.cfg.path + ": push constants too large";
@@ -664,9 +678,11 @@ bool TicoShaderChain::LoadPreset(const std::string &path, std::string &error)
     }
 
     // Work out which outputs need history, feedback copies or mipmaps.
+    size_t layerStart=0;
     for (size_t i = 0; i < rt->passes.size(); i++)
     {
         PassRuntime &p = rt->passes[i];
+        if(i && p.cfg.layer!=rt->passes[i-1].cfg.layer)layerStart=i;
         if (i + 1 < rt->passes.size() && rt->passes[i + 1].cfg.mipmapInput)
             p.genMips = true;
         for (const TicoSlang::SamplerBinding &s : p.refl.samplers)
@@ -676,12 +692,12 @@ bool TicoShaderChain::LoadPreset(const std::string &path, std::string &error)
             if (StartsWith(s.name, "OriginalHistory", rest) && ParseIndex(rest, n))
                 rt->historyDepth = std::max<uint32_t>(rt->historyDepth, n);
             else if (StartsWith(s.name, "PassFeedback", rest) && ParseIndex(rest, n) &&
-                     n < (int)rt->passes.size())
-                rt->passes[n].hasFeedback = true;
+                     layerStart+n < rt->passes.size() && rt->passes[layerStart+n].cfg.layer==p.cfg.layer)
+                rt->passes[layerStart+n].hasFeedback = true;
             else
             {
                 for (PassRuntime &q : rt->passes)
-                    if (!q.cfg.alias.empty() && s.name == q.cfg.alias + "Feedback")
+                    if (q.cfg.layer==p.cfg.layer && !q.cfg.alias.empty() && s.name == q.cfg.alias + "Feedback")
                         q.hasFeedback = true;
             }
         }
@@ -1022,7 +1038,11 @@ ImTextureID TicoShaderChain::Process(VkCommandBuffer cmd, uint32_t viewportWidth
             vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
             vci.format = p.format;
             vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCreateImageView(dev, &vci, nullptr, &t->rtView);
+            if(vkCreateImageView(dev,&vci,nullptr,&t->rtView)!=VK_SUCCESS){DestroyTarget(*t);return ImTextureID_Invalid;}
+            if(last){
+                vci.components.a=VK_COMPONENT_SWIZZLE_ONE;
+                if(vkCreateImageView(dev,&vci,nullptr,&t->displayView)!=VK_SUCCESS){DestroyTarget(*t);return ImTextureID_Invalid;}
+            }
             VkFramebufferCreateInfo fci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
             fci.renderPass = p.renderPass;
             fci.attachmentCount = 1;
@@ -1042,8 +1062,10 @@ ImTextureID TicoShaderChain::Process(VkCommandBuffer cmd, uint32_t viewportWidth
     auto resolve = [&](const std::string &name, size_t index) -> TexRef {
         std::string rest;
         int n = 0;
+        size_t first=index;
+        while(first && rt.passes[first-1].cfg.layer==rt.passes[index].cfg.layer)--first;
         if (name == "Original")
-            return FromPassSettings(&m_source, rt.passes[0].cfg, m_smooth);
+            return FromPassSettings(first?&rt.passes[first-1].output.img:&m_source, rt.passes[first].cfg, m_smooth);
         if (name == "Source")
             return FromPassSettings(index == 0 ? &m_source : &rt.passes[index - 1].output.img,
                                     rt.passes[index].cfg, m_smooth);
@@ -1053,11 +1075,11 @@ ImTextureID TicoShaderChain::Process(VkCommandBuffer cmd, uint32_t viewportWidth
                              : (size_t)n <= m_history.size() ? &m_history[n - 1] : nullptr;
             return FromPassSettings(img, rt.passes[0].cfg, m_smooth);
         }
-        if (StartsWith(name, "PassOutput", rest) && ParseIndex(rest, n) && (size_t)n < index)
-            return FromPassSettings(&rt.passes[n].output.img, settingsAfter(n), m_smooth);
-        if (StartsWith(name, "PassFeedback", rest) && ParseIndex(rest, n) && (size_t)n < rt.passes.size() &&
-            rt.passes[n].hasFeedback)
-            return FromPassSettings(&rt.passes[n].feedback.img, settingsAfter(n), m_smooth);
+        if (StartsWith(name, "PassOutput", rest) && ParseIndex(rest, n) && (size_t)n < index-first)
+            return FromPassSettings(&rt.passes[first+n].output.img, settingsAfter(first+n), m_smooth);
+        if (StartsWith(name, "PassFeedback", rest) && ParseIndex(rest, n) && first+n < rt.passes.size() && rt.passes[first+n].cfg.layer==rt.passes[index].cfg.layer &&
+            rt.passes[first+n].hasFeedback)
+            return FromPassSettings(&rt.passes[first+n].feedback.img, settingsAfter(first+n), m_smooth);
         if (StartsWith(name, "User", rest) && ParseIndex(rest, n) && (size_t)n < rt.luts.size())
         {
             const Lut &l = rt.luts[n];
@@ -1066,7 +1088,7 @@ ImTextureID TicoShaderChain::Process(VkCommandBuffer cmd, uint32_t viewportWidth
         for (size_t k = 0; k < rt.passes.size(); k++)
         {
             const std::string &alias = rt.passes[k].cfg.alias;
-            if (alias.empty())
+            if (alias.empty() || rt.passes[k].cfg.layer!=rt.passes[index].cfg.layer)
                 continue;
             if (name == alias && k < index)
                 return FromPassSettings(&rt.passes[k].output.img, settingsAfter(k), m_smooth);
@@ -1231,7 +1253,7 @@ ImTextureID TicoShaderChain::Process(VkCommandBuffer cmd, uint32_t viewportWidth
 
     Target &final = rt.passes.back().output;
     if (final.imguiId == ImTextureID_Invalid)
-        final.imguiId = TicoVulkan::RegisterImage(final.img.view);
+        final.imguiId = TicoVulkan::RegisterImage(final.displayView);
     m_outputId = final.imguiId;
     return m_outputId;
 }

@@ -474,7 +474,7 @@ bool InitImGui()
     info.ImageCount = (uint32_t)s_swapImages.size();
 #ifdef WOPLAY_HOST
     // Each paused frame renders the shared background once more into the glass backdrop.
-    info.ImageCount = std::max(info.ImageCount,2*kFramesInFlight);
+    info.ImageCount = std::max(info.ImageCount,3*kFramesInFlight);
 #endif
     info.PipelineInfoMain.RenderPass = s_swapRenderPass;
     info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
@@ -560,7 +560,9 @@ void Shutdown()
     s_frameCounter = 0;
     s_frameActive = s_swapchainDirty = false;
     s_vsync = true;
+#ifndef __SWITCH__
     s_screenshotPath.clear();
+#endif
     s_swapFormat = VK_FORMAT_UNDEFINED;
     s_ready = false;
 }

@@ -1,10 +1,16 @@
 #version 450
 // Ported from tico's built-in OpenGL shader of the same name.
 
+#pragma parameter WoSCANLINE_STRENGTH "Scanline strength" 1.0 0.0 1.0 0.05
+#pragma parameter WoMASK_STRENGTH "Mask strength" 0.3 0.0 1.0 0.05
+#pragma parameter WoBRIGHT_BOOST "Brightness" 1.2 0.5 2.0 0.05
 layout(push_constant) uniform Push
 {
     vec4 SourceSize;
     vec4 OutputSize;
+    float WoSCANLINE_STRENGTH;
+    float WoMASK_STRENGTH;
+    float WoBRIGHT_BOOST;
 } params;
 
 layout(std140, set = 0, binding = 0) uniform UBO
@@ -33,12 +39,12 @@ layout(set = 0, binding = 2) uniform sampler2D Source;
 #define OutputSize params.OutputSize.xy
 #define SHARPNESS_H 0.5
 #define SHARPNESS_V 1.0
-#define MASK_STRENGTH 0.3
+#define MASK_STRENGTH params.WoMASK_STRENGTH
 #define MASK_DOT_WIDTH 1.0
 #define MASK_DOT_HEIGHT 1.0
 #define MASK_STAGGER 0.0
 #define MASK_SIZE 1.0
-#define SCANLINE_STRENGTH 1.0
+#define SCANLINE_STRENGTH params.WoSCANLINE_STRENGTH
 #define SCANLINE_BEAM_WIDTH_MIN 1.5
 #define SCANLINE_BEAM_WIDTH_MAX 1.5
 #define SCANLINE_BRIGHT_MIN 0.35
@@ -46,7 +52,7 @@ layout(set = 0, binding = 2) uniform sampler2D Source;
 #define SCANLINE_CUTOFF 400.0
 #define GAMMA_INPUT 2.0
 #define GAMMA_OUTPUT 1.8
-#define BRIGHT_BOOST 1.2
+#define BRIGHT_BOOST params.WoBRIGHT_BOOST
 #define DILATION 1.0
 
 #define ENABLE_LANCZOS 1

@@ -3,6 +3,8 @@
 #include "glass_shaders.hpp"
 #include "glass_uniforms.hpp"
 #include <imgui_impl_vulkan.h>
+#include <imgui_internal.h>
+#include <unordered_set>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -160,7 +162,9 @@ struct VulkanMenuEffects::Resources {
         Buffer uniforms;
         std::uint32_t offset = 0;
     };
-    std::array<Frame,TicoVulkan::kFramesInFlight> frames;
+    std::array<Frame,2*TicoVulkan::kFramesInFlight> frames;
+    std::unordered_set<const GlassRequest*> parentGlass;
+    bool recordingParent=false,hasPanel=false;
     ImDrawData* frame = nullptr;
     bool ready = false, blurred = false;
 
@@ -227,7 +231,7 @@ bool VulkanMenuEffects::Resources::initialize() {
     pipelines.pPushConstantRanges = &push;
     if (vkCreatePipelineLayout(device(),&pipelines,nullptr,&layout) != VK_SUCCESS) return false;
 
-    constexpr std::uint32_t setCount = 3*TicoVulkan::kFramesInFlight;
+    constexpr std::uint32_t setCount = 6*TicoVulkan::kFramesInFlight;
     constexpr VkDescriptorPoolSize sizes[] = {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,2*setCount},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,setCount}
@@ -295,7 +299,7 @@ VulkanMenuEffects::VulkanMenuEffects() : gpu_(std::make_unique<Resources>()) {}
 VulkanMenuEffects::~VulkanMenuEffects() = default;
 bool VulkanMenuEffects::initialize() { return gpu_->ready = gpu_->initialize(); }
 bool VulkanMenuEffects::isReady() const noexcept { return gpu_->ready; }
-void VulkanMenuEffects::beginEffectFrame() { gpu_->frame = nullptr; }
+void VulkanMenuEffects::beginEffectFrame() { gpu_->frame = nullptr;gpu_->parentGlass.clear();gpu_->hasPanel=false;gpu_->recordingParent=false; }
 
 void VulkanMenuEffects::prepare(VkCommandBuffer cmd, ImDrawData& frame) {
     if (!isReady() || !hasRequests() || !needsBackdrop(frame)) return;
@@ -306,47 +310,66 @@ void VulkanMenuEffects::prepare(VkCommandBuffer cmd, ImDrawData& frame) {
     for (const auto* list : frame.CmdLists) commands += list->CmdBuffer.Size;
 
     auto& g = *gpu_;
-    auto& slot = g.frames[TicoVulkan::FrameIndex()];
+    const auto baseIndex=2*TicoVulkan::FrameIndex();
+    auto& base=g.frames[baseIndex];
     const auto radius = blurRadius()*std::min(frame.FramebufferScale.x,frame.FramebufferScale.y)/3.230769F;
     g.blurred = radius > 0.F && needsBlur(frame);
-    if (!g.prepareSlot(slot,width,height,g.stride*commands,g.blurred)) {
+    if (!g.prepareSlot(base,width,height,g.stride*commands*2,g.blurred)) {
         std::fprintf(stderr,"WoPlay Vulkan glass: cannot allocate backdrop\n");
         return;
     }
 
+    const auto capture=[&](Resources::Frame& slot,ImDrawData& source){
+        beginTarget(cmd,g.offscreen,slot.targets[0]);
+        ImGui_ImplVulkan_RenderDrawData(&source,cmd);
+        endTarget(cmd,slot.targets[0]);
+
+        if (g.blurred) {
+            for (std::size_t index = 1; index <= 2; ++index) {
+                const auto& input = slot.targets[index-1].image;
+                const auto& output = slot.targets[index];
+                BlurUniforms data;
+                data.inverseResolution = {1.F/input.width,1.F/input.height};
+                data.direction = index == 1 ? ImVec2(radius,0) : ImVec2(0,radius*.5F);
+                beginTarget(cmd,g.offscreen,output);
+                viewport(cmd,static_cast<float>(output.image.width),static_cast<float>(output.image.height));
+                const VkRect2D scissor{{0,0},{output.image.width,output.image.height}};
+                vkCmdSetScissor(cmd,0,1,&scissor);
+                vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,g.blur);
+                const std::uint32_t offset = 0;
+                vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,g.layout,0,1,&slot.sets[index],1,&offset);
+                vkCmdPushConstants(cmd,g.layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(data),&data);
+                vkCmdDraw(cmd,3,1,0,0);
+                endTarget(cmd,output);
+            }
+        }
+    };
     ImDrawData background;
     backgroundDrawData(frame,background);
-    beginTarget(cmd,g.offscreen,slot.targets[0]);
-    ImGui_ImplVulkan_RenderDrawData(&background,cmd);
-    endTarget(cmd,slot.targets[0]);
-
-    if (g.blurred) {
-        for (std::size_t index = 1; index <= 2; ++index) {
-            const auto& input = slot.targets[index-1].image;
-            const auto& output = slot.targets[index];
-            BlurUniforms data;
-            data.inverseResolution = {1.F/input.width,1.F/input.height};
-            data.direction = index == 1 ? ImVec2(radius,0) : ImVec2(0,radius*.5F);
-            beginTarget(cmd,g.offscreen,output);
-            viewport(cmd,static_cast<float>(output.image.width),static_cast<float>(output.image.height));
-            const VkRect2D scissor{{0,0},{output.image.width,output.image.height}};
-            vkCmdSetScissor(cmd,0,1,&scissor);
-            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,g.blur);
-            const std::uint32_t offset = 0;
-            vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,g.layout,0,1,&slot.sets[index],1,&offset);
-            vkCmdPushConstants(cmd,g.layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(data),&data);
-            vkCmdDraw(cmd,3,1,0,0);
-            endTarget(cmd,output);
-        }
-    }
-    g.frame = &frame;
+    capture(base,background);
+    g.frame=&frame;
+    // Capture the composed container, including paint in the same ImGui draw list.
+    auto sequence=compositeDrawData(frame,false,this);
+    if(sequence.passes.size()<2)return;
+    ImDrawData panel;
+    panel.Valid=true;panel.DisplayPos=frame.DisplayPos;panel.DisplaySize=frame.DisplaySize;
+    panel.FramebufferScale=frame.FramebufferScale;panel.Textures=frame.Textures;panel.OwnerViewport=frame.OwnerViewport;
+    for(size_t i=0;i+1<sequence.passes.size();++i)
+        for(auto* list:sequence.passes[i].CmdLists)panel.AddDrawList(list);
+    auto& target=g.frames[baseIndex+1];
+    if(!g.prepareSlot(target,width,height,g.stride*commands,g.blurred))return;
+    g.recordingParent=true;
+    capture(target,panel);
+    g.recordingParent=false;g.hasPanel=true;
 }
 
 void VulkanMenuEffects::drawGlass(const GlassRequest& request) {
     auto& g = *gpu_;
     const auto* renderer = static_cast<const ImGui_ImplVulkan_RenderState*>(ImGui::GetPlatformIO().Renderer_RenderState);
     if (!g.frame || !renderer) return;
-    auto& slot = g.frames[TicoVulkan::FrameIndex()];
+    if(g.recordingParent)g.parentGlass.insert(&request);
+    const bool child=g.hasPanel&&!g.parentGlass.count(&request);
+    auto& slot = g.frames[2*TicoVulkan::FrameIndex()+unsigned(child)];
     const auto& frame = *g.frame;
     auto data = glassUniforms(request,frame);
     const auto width = data.framebuffer.x, height = data.framebuffer.y;

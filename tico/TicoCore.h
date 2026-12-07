@@ -2,6 +2,16 @@
 /// @brief Simplified libretro frontend for mgba with tico overlay
 #pragma once
 
+#ifdef WOPLAY_SATURN
+inline constexpr unsigned TicoInputPorts = 12;
+#elif defined(WOPLAY_SNES9X)
+inline constexpr unsigned TicoInputPorts = 5;
+#elif defined(WOPLAY_PSP)
+inline constexpr unsigned TicoInputPorts = 1;
+#else
+inline constexpr unsigned TicoInputPorts = 4;
+#endif
+
 #include <string>
 #include <map>
 #include <cstdint>
@@ -93,6 +103,9 @@ public:
     /// @brief Input handling
     void SetInputState(unsigned port, unsigned id, bool pressed);
     void SetAnalogState(unsigned port, unsigned index, unsigned id, int16_t value);
+#ifdef WOPLAY_SNES9X
+    bool UsingMouse() const { return m_mousePort >= 0; }
+#endif
     void ClearInputs();
 
     /// @brief Video/Audio info
@@ -128,6 +141,15 @@ public:
         std::uint32_t address, bank;
         std::vector<std::uint8_t> bytes;
     };
+#if defined(WOPLAY_PSP) || defined(WOPLAY_SATURN)
+    static bool ValidDiscCheat(const std::string& code);
+#endif
+#ifdef WOPLAY_SNES9X
+    static bool ValidSnesCheat(const std::string& code);
+#endif
+#ifdef WOPLAY_FCEUMM
+    static bool ValidNesCheat(std::string& code);
+#endif
     std::vector<WorkRam> SearchableMemory() const;
     bool WriteSearchMemory(std::uint32_t address, std::uint32_t bank, unsigned width, std::uint32_t value);
     bool SetSearchFreeze(std::uint32_t address, std::uint32_t bank, unsigned width,
@@ -220,6 +242,11 @@ private:
     std::uint64_t m_memoryGame = 0;
     struct SearchFreeze { unsigned width; std::uint32_t value; };
     std::map<std::pair<std::uint32_t, std::uint32_t>, SearchFreeze> m_searchFreezes;
+#ifdef WOPLAY_PSP
+    struct PspWrite { std::uint32_t address, value; unsigned width; };
+    static bool DecodePspWrite(const std::string& code, PspWrite& write);
+    std::vector<PspWrite> m_pspWrites;
+#endif
     void ApplySearchFreezes();
     void InitializeCore();
     void SetupCallbacks();
@@ -240,9 +267,12 @@ private:
 
     /// The loaded ROM, unpacked; kept for RetroAchievements hashing.
     std::vector<uint8_t> m_romData;
+#ifdef WOPLAY_GENESIS
+    std::string m_contentPath;
+#endif
     static bool IsArchivePath(const std::string &path);
     static bool ReadRomFile(const std::string &path, std::vector<uint8_t> &out, int descriptor);
-    static bool ReadRomFromArchive(const std::string &path, std::vector<uint8_t> &out, int descriptor);
+    static bool ReadRomFromArchive(const std::string &path, std::vector<uint8_t> &out, int descriptor, std::string& member);
 
     /// @name Libretro static callbacks (dispatch to instance)
     static bool EnvironmentCallback(unsigned cmd, void *data);
@@ -278,8 +308,14 @@ private:
     AudioSampleBatchCallback_t m_audioSampleBatchCallback = nullptr;
     AudioFlushCallback_t m_audioFlushCallback = nullptr;
 
-    bool m_inputState[4][16] = {};
-    int16_t m_analogState[4][2][2] = {};
+    bool m_inputState[TicoInputPorts][16] = {};
+    int16_t m_analogState[TicoInputPorts][2][2] = {};
+#ifdef WOPLAY_SNES9X
+    int m_mousePort = -1;
+    int16_t m_mouseInput[4] = {};
+#elif defined(WOPLAY_SATURN)
+    int16_t m_triggerPressure[TicoInputPorts][2] = {};
+#endif
 
     std::string m_systemDir;
     std::string m_saveDir;

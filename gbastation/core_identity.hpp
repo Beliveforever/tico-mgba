@@ -1,0 +1,28 @@
+#pragma once
+
+#if defined(WOPLAY_PSP)
+#define WOPLAY_CORE_ID "ppsspp"
+#define WOPLAY_CORE_NAME "PPSSPP"
+#define WOPLAY_DISC_CORE
+#elif defined(WOPLAY_SATURN)
+#define WOPLAY_CORE_ID "yabasanshiro"
+#define WOPLAY_CORE_NAME "YabaSanshiro"
+#define WOPLAY_DISC_CORE
+#elif defined(WOPLAY_SNES9X)
+#define WOPLAY_CORE_ID "snes9x"
+#define WOPLAY_CORE_NAME "Snes9x"
+#elif defined(WOPLAY_FCEUMM)
+#define WOPLAY_CORE_ID "fceumm"
+#define WOPLAY_CORE_NAME "FCEUmm"
+#elif defined(WOPLAY_GENESIS)
+#define WOPLAY_CORE_ID "genesis_plus_gx"
+#define WOPLAY_CORE_NAME "Genesis Plus GX"
+#else
+#define WOPLAY_GBA_LINK
+#define WOPLAY_CORE_ID "mgba"
+#define WOPLAY_CORE_NAME "mGBA"
+#endif
+
+#if defined(WOPLAY_GBA_LINK) || defined(WOPLAY_GENESIS) || defined(WOPLAY_FCEUMM) || defined(WOPLAY_SNES9X)
+#define WOPLAY_SHADER_WORKSPACE
+#endif

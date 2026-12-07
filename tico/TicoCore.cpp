@@ -1,3 +1,4 @@
+#include "../gbastation/core_identity.hpp"
 /// @file TicoCore.cpp
 /// @brief Simplified libretro frontend for mgba with tico overlay
 /// Software-rendered core: frames go to TicoShaderChain, saves are libretro's
@@ -14,6 +15,7 @@
 #include "TicoSafeFile.h"
 #include "TicoUtils.h"
 #include <algorithm>
+#include <cctype>
 #include <json.hpp>
 #include <SDL.h>
 #include <SDL_mixer.h>
@@ -285,7 +287,8 @@ static uint32_t RC_CCONV RAReadMemory(uint32_t address, uint8_t* buffer, uint32_
     }
 
     // Without a memory map: system RAM from 0, save RAM after it.
-    if (address < 0x20000) {
+    const uint32_t saveBase = s_instance->m_consoleId == 7 ? 0x6000 : 0x20000;
+    if (address < saveBase) {
         // WRAM (typically 128KB = 0x20000)
         uint8_t* wram = (uint8_t*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
         size_t wram_size = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
@@ -297,7 +300,7 @@ static uint32_t RC_CCONV RAReadMemory(uint32_t address, uint8_t* buffer, uint32_
         // SRAM
         uint8_t* sram = (uint8_t*)retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
         size_t sram_size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-        uint32_t sram_addr = address - 0x20000;
+        uint32_t sram_addr = address - saveBase;
         if (sram && sram_addr + num_bytes <= sram_size) {
             memcpy(buffer, sram + sram_addr, num_bytes);
             return num_bytes;
@@ -445,7 +448,7 @@ static const char *RAUserAgent()
     {
         retro_system_info info = {};
         retro_get_system_info(&info);
-        agent = std::string("tico-mgba/") + TICO_APP_VERSION + " (Nintendo Switch) mgba_libretro/" +
+        agent = std::string("WoPlay-" WOPLAY_CORE_ID "/") + TICO_APP_VERSION + " (Nintendo Switch) mgba_libretro/" +
                 (info.library_version ? info.library_version : "unknown");
         char clause[64] = "";
         if (rc_client_get_user_agent_clause(nullptr, clause, sizeof(clause)) > 0)
@@ -910,7 +913,15 @@ bool TicoCore::IsArchivePath(const std::string &path)
 // A file the core loads: the extensions the module lists for gba.
 static bool IsRomName(const std::string &name)
 {
+#ifdef WOPLAY_GENESIS
+    for (const char *ext : {".md", ".bin", ".gen", ".smd", ".sms", ".gg", ".sg"})
+#elif defined(WOPLAY_SNES9X)
+    for (const char *ext : {".sfc", ".smc", ".fig", ".swc", ".bs", ".st"})
+#elif defined(WOPLAY_FCEUMM)
+    for (const char *ext : {".nes", ".fds", ".unf", ".unif"})
+#else
     for (const char *ext : {".gba", ".gb", ".gbc", ".sgb"})
+#endif
         if (HasExtension(name, ext))
             return true;
     return false;
@@ -990,7 +1001,7 @@ bool TicoCore::ReadRomFile(const std::string &path, std::vector<uint8_t> &out, [
 }
 
 // The first GBA/GB/GBC ROM in a .zip, .7z or .rar (libarchive from portlibs).
-bool TicoCore::ReadRomFromArchive(const std::string &path, std::vector<uint8_t> &out, [[maybe_unused]] int descriptor)
+bool TicoCore::ReadRomFromArchive(const std::string &path, std::vector<uint8_t> &out, [[maybe_unused]] int descriptor, std::string& member)
 {
     struct archive *ar = archive_read_new();
     archive_read_support_format_zip(ar);
@@ -1039,8 +1050,10 @@ bool TicoCore::ReadRomFromArchive(const std::string &path, std::vector<uint8_t> 
                static_cast<size_t>(read) <= kMaxRom - out.size())
             out.insert(out.end(), chunk, chunk + read);
         found = read == 0 && !out.empty() && out.size() <= kMaxRom;
-        if (found)
+        if (found) {
+            member = std::filesystem::u8path(entryName).filename().u8string();
             tico_debug_log("Loaded %s from %s", entryName.c_str(), path.c_str());
+        }
     }
     archive_read_free(ar);
     return found;
@@ -1071,6 +1084,23 @@ bool TicoCore::LoadGame(const std::string &path)
 
     // need_fullpath = false: load ROM into memory. A .zip, .7z or .rar holds
     // the ROM, which the core needs unpacked.
+#ifdef WOPLAY_GENESIS
+    // CD descriptors must keep their sibling tracks. Cartridge archives need a physical member path.
+    m_contentPath = path;
+    if (IsArchivePath(path)) {
+        std::string member;
+        if (!ReadRomFromArchive(path, m_romData, -1, member)) return false;
+        const auto dir = std::filesystem::u8path(woplay_host::directory("cache")) / "content" / woplay_host::currentGameId();
+        TicoSafeFile::MakeDirs(dir.u8string());
+        m_contentPath = (dir / std::filesystem::u8path(member).filename()).u8string();
+        if (!TicoSafeFile::Write(m_contentPath, m_romData.data(), m_romData.size(), 0)) return false;
+    }
+    retro_game_info gameInfo{};
+    gameInfo.path = m_contentPath.c_str();
+#elif defined(WOPLAY_DISC_CORE)
+    retro_game_info gameInfo{};
+    gameInfo.path = path.c_str();
+#else
     int descriptor = -1;
 #ifdef __ANDROID__
     const AndroidRomDocument document(path);
@@ -1080,9 +1110,10 @@ bool TicoCore::LoadGame(const std::string &path)
         return false;
     }
 #endif
+    std::string member;
     if (IsArchivePath(path))
     {
-        if (!ReadRomFromArchive(path, m_romData, descriptor))
+        if (!ReadRomFromArchive(path, m_romData, descriptor, member))
         {
             tico_debug_log("ERROR: No ROM found in %s", path.c_str());
             return false;
@@ -1096,9 +1127,16 @@ bool TicoCore::LoadGame(const std::string &path)
                    m_romData.size() / (1024.0 * 1024.0));
 
     struct retro_game_info gameInfo = {};
+#ifndef WOPLAY_GBA_LINK
+    // Region autodetection and HD pack lookup use the name of the actual game.
+    const auto contentPath = member.empty() ? path : (std::filesystem::u8path(path).parent_path()/std::filesystem::u8path(member)).u8string();
+    gameInfo.path = contentPath.c_str();
+#else
     gameInfo.path = path.c_str();
+#endif
     gameInfo.data = m_romData.data();
     gameInfo.size = m_romData.size();
+#endif
 
 
     tico_debug_log("Calling retro_load_game...");
@@ -1119,6 +1157,9 @@ bool TicoCore::LoadGame(const std::string &path)
 
     m_frameWidth = avInfo.geometry.base_width;
     m_frameHeight = avInfo.geometry.base_height;
+#ifdef WOPLAY_PSP
+    if (!m_frameWidth || !m_frameHeight) { m_frameWidth = 480; m_frameHeight = 272; }
+#endif
     m_aspectRatio = avInfo.geometry.aspect_ratio > 0
                         ? avInfo.geometry.aspect_ratio
                         : (float)m_frameWidth / m_frameHeight;
@@ -1131,9 +1172,25 @@ bool TicoCore::LoadGame(const std::string &path)
     // Set controller
     tico_debug_log("Setting controller port devices...");
     retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+#if defined(WOPLAY_SATURN)
+    for (unsigned port=0; port<TicoInputPorts; ++port) {
+        const auto key="yabasanshiro_pad"+std::to_string(port+1);
+        retro_set_controller_port_device(port, GetConfigValue(key,"digital")=="analog" ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD);
+    }
+#elif defined(WOPLAY_PSP)
+    // A PSP has one controller.
+#elif defined(WOPLAY_SNES9X)
+    const auto mouse = GetConfigValue("snes9x_mouse_port", "off");
+    m_mousePort = mouse == "1" ? 0 : mouse == "2" ? 1 : -1;
+    const bool multitap = GetConfigValue("snes9x_multitap", "disabled") == "enabled";
+    if (m_mousePort == 0) retro_set_controller_port_device(0, RETRO_DEVICE_MOUSE);
+    retro_set_controller_port_device(1, m_mousePort == 1 ? RETRO_DEVICE_MOUSE :
+        multitap ? RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0) : RETRO_DEVICE_JOYPAD);
+#else
     retro_set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
     retro_set_controller_port_device(2, RETRO_DEVICE_JOYPAD);
     retro_set_controller_port_device(3, RETRO_DEVICE_JOYPAD);
+#endif
 
     m_gameLoaded = true;
     m_memoryGame = ++memoryGameSequence;
@@ -1289,9 +1346,22 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
     std::map<std::string,std::string> records;
     Cheat current;
     bool have=false,retroArch=false,other=false;
+#ifdef WOPLAY_PSP
+    bool cwCheat=false;
+#endif
     for(std::string line;std::getline(file,line);){
         const auto text=TicoUtils::Trim(line);
         if(text.empty())continue;
+#ifdef WOPLAY_PSP
+        if(text.rfind("_S ",0)==0 || text.rfind("_G ",0)==0){cwCheat=true;continue;}
+        if(text.rfind("//",0)==0 || text[0]==';' || (cwCheat && text[0]=='#'))continue;
+        if(text.rfind("_C0 ",0)==0 || text.rfind("_C1 ",0)==0) {
+            cwCheat=true;
+            if(have)entries.push_back(std::move(current));
+            current=Cheat{}; current.name=text.substr(4); have=true;
+            continue;
+        }
+#endif
         if(text[0]=='#'){
             if(have)entries.push_back(std::move(current));
             current=Cheat{};
@@ -1338,6 +1408,9 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
 void TicoCore::LoadCheats()
 {
     m_cheats.clear();
+#ifdef WOPLAY_PSP
+    m_pspWrites.clear();
+#endif
     try {m_cheats=ReadCheats(CheatFilePath(".cheats"));}
     catch(const std::exception& error){tico_debug_log("CHEATS: %s",error.what());}
 }
@@ -1390,7 +1463,14 @@ void TicoCore::SaveCheatSwitches()
 void TicoCore::OpenCheats(const std::string& path)
 {
     if(IsHardcoreActive())return;
-    if(!path.empty())ReadCheats(path);
+    if(!path.empty()){
+        const auto entries=ReadCheats(path);
+#ifdef WOPLAY_PSP
+        for (const auto& entry : entries)
+            if (!std::all_of(entry.codes.begin(),entry.codes.end(),ValidDiscCheat))
+                throw std::runtime_error("该文件含有未支持的 CWCheat 指令。当前支持 0、1、2 型常量写入。");
+#endif
+    }
     const auto chosen=woplay_host::chooseCheatFile(path);
     m_cheats=ReadCheats(chosen);
     ApplyCheats();
@@ -1469,21 +1549,115 @@ bool TicoCore::SetSearchFreeze(std::uint32_t address,std::uint32_t bank,unsigned
 
 void TicoCore::ApplySearchFreezes()
 {
-    if(m_searchFreezes.empty()||IsHardcoreActive())return;
+    if(IsHardcoreActive()) return;
+#ifdef WOPLAY_PSP
+    for (const auto& write : m_pspWrites)
+        tico_write_work_ram(write.address, 0, write.width, write.value);
+#endif
     for(const auto& [key,freeze]:m_searchFreezes)
         tico_write_work_ram(key.first,key.second,freeze.width,freeze.value);
 }
+
+#ifdef WOPLAY_PSP
+bool TicoCore::DecodePspWrite(const std::string& code, PspWrite& write)
+{
+    const auto word = [](std::string token, std::uint32_t& value) {
+        if (token.rfind("0x", 0)==0 || token.rfind("0X", 0)==0) token.erase(0,2);
+        if (token.size()!=8 || token.find_first_not_of("0123456789abcdefABCDEF")!=std::string::npos) return false;
+        value = static_cast<std::uint32_t>(std::stoul(token, nullptr, 16));
+        return true;
+    };
+    std::istringstream input(code);
+    std::string first, second, extra;
+    if (!(input>>first) || (first=="_L" && !(input>>first))) return false;
+    std::uint32_t command;
+    if (!(input>>second) || input>>extra || !word(first,command) || !word(second,write.value)) return false;
+    const auto type = command >> 28;
+    if (type > 2) return false;
+    write.width = type==2 ? 4 : type==1 ? 2 : write.value>0xffff ? 4 : write.value>0xff ? 2 : 1;
+    const auto offset = command & 0x0fffffff;
+    if (offset > 0x03800000 - write.width) return false;
+    write.address = 0x08800000 + offset;
+    return true;
+}
+#endif
+#ifdef WOPLAY_DISC_CORE
+bool TicoCore::ValidDiscCheat(const std::string& code)
+{
+#ifdef WOPLAY_PSP
+    PspWrite write{};
+    return DecodePspWrite(code, write);
+#else
+    const auto hex = [](unsigned char ch) { return std::isxdigit(ch) != 0; };
+    return code.size()==13 && code[8]==' ' && (code[0]=='1'||code[0]=='3'||code[0]=='D'||code[0]=='d')
+        && std::all_of(code.begin(),code.begin()+8,hex) && std::all_of(code.begin()+9,code.end(),hex);
+#endif
+}
+#endif
+#ifdef WOPLAY_SNES9X
+bool TicoCore::ValidSnesCheat(const std::string& code)
+{
+    const auto hex = [](unsigned char c) { return std::isxdigit(c) != 0; };
+    if (code.size() == 8) return std::all_of(code.begin(),code.end(),hex);
+    if (code.size() != 9) return false;
+    const unsigned split = code[4] == '-' ? 4 : 6;
+    return (split == 4 || code[6] == ':') &&
+        std::all_of(code.begin(),code.begin()+split,hex) &&
+        std::all_of(code.begin()+split+1,code.end(),hex);
+}
+#endif
+#ifdef WOPLAY_FCEUMM
+bool TicoCore::ValidNesCheat(std::string& code)
+{
+    std::transform(code.begin(), code.end(), code.begin(), [](unsigned char c) {return char(std::toupper(c));});
+    const auto hex = [](unsigned char c) {return std::isxdigit(c) != 0;};
+    if (code.size() == 7 && code[4] == ':')
+        return std::all_of(code.begin(),code.begin()+4,hex) && std::all_of(code.begin()+5,code.end(),hex);
+    if (code.size() == 10 && code[4] == '?' && code[7] == ':')
+        return std::all_of(code.begin(),code.begin()+4,hex) && std::all_of(code.begin()+5,code.begin()+7,hex) && std::all_of(code.begin()+8,code.end(),hex);
+    if ((code.size() == 6 || code.size() == 8) && code.find_first_not_of("APZLGITYEOXUKSVN") == std::string::npos)
+        return true;
+    return code.size() == 8 && std::all_of(code.begin(),code.end(),hex);
+}
+#endif
 
 void TicoCore::ApplyCheats()
 {
     if (!m_gameLoaded)
         return;
+#if defined(WOPLAY_PSP)
+    m_pspWrites.clear();
+#elif !defined(WOPLAY_GBA_LINK)
+    retro_cheat_reset();
+#else
     tico_cheat_reset(); // also restores what the previous batch patched
+#endif
     int applied = 0;
     for (const Cheat &cheat : m_cheats)
     {
         if (!cheat.enabled || cheat.codes.empty())
             continue;
+#ifdef WOPLAY_DISC_CORE
+        if (!std::all_of(cheat.codes.begin(),cheat.codes.end(),ValidDiscCheat)) continue;
+#ifdef WOPLAY_PSP
+        for (const auto& code : cheat.codes) {
+            PspWrite write{};
+            if (DecodePspWrite(code,write)) m_pspWrites.push_back(write);
+        }
+        ++applied;
+#else
+        for (const auto& code : cheat.codes) retro_cheat_set(applied++,true,code.c_str());
+#endif
+#elif defined(WOPLAY_GENESIS)
+        for (const auto& code : cheat.codes) retro_cheat_set(applied++, true, code.c_str());
+#elif defined(WOPLAY_SNES9X)
+        for (const auto& code : cheat.codes)
+            if (ValidSnesCheat(code)) retro_cheat_set(applied++, true, code.c_str());
+#elif defined(WOPLAY_FCEUMM)
+        for (auto code : cheat.codes) {
+            if (ValidNesCheat(code)) retro_cheat_set(applied++, true, code.c_str());
+        }
+#else
         // GBACheatType: 0 autodetect, 2 GameShark, 3 Pro Action Replay
         int type = 0;
         for (const std::string &directive : cheat.directives)
@@ -1499,6 +1673,7 @@ void TicoCore::ApplyCheats()
         const int result = tico_add_cheat_set(cheat.name.c_str(), lines.data(), (int)lines.size(), true, type);
         tico_debug_log("CHEATS: '%s' type %d -> %d", cheat.name.c_str(), type, result);
         ++applied;
+#endif
     }
     if (applied > 0)
         ArmCheatGuard();
@@ -1579,7 +1754,7 @@ void TicoCore::Resume() { m_paused = false; }
 
 void TicoCore::SetInputState(unsigned port, unsigned id, bool pressed)
 {
-    if (port < 4 && id < 16)
+    if (port < TicoInputPorts && id < 16)
     {
         m_inputState[port][id] = pressed;
     }
@@ -1587,7 +1762,12 @@ void TicoCore::SetInputState(unsigned port, unsigned id, bool pressed)
 
 void TicoCore::SetAnalogState(unsigned port, unsigned index, unsigned id, int16_t value)
 {
-    if (port < 4 && index < 2 && id < 2)
+#ifdef WOPLAY_SATURN
+    if (port < TicoInputPorts && index == RETRO_DEVICE_INDEX_ANALOG_BUTTON &&
+        (id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2))
+        m_triggerPressure[port][id - RETRO_DEVICE_ID_JOYPAD_L2] = value;
+#endif
+    if (port < TicoInputPorts && index < 2 && id < 2)
     {
         m_analogState[port][index][id] = value;
     }
@@ -1595,6 +1775,9 @@ void TicoCore::SetAnalogState(unsigned port, unsigned index, unsigned id, int16_
 
 void TicoCore::ClearInputs()
 {
+#ifdef WOPLAY_SATURN
+    memset(m_triggerPressure, 0, sizeof(m_triggerPressure));
+#endif
     memset(m_inputState, 0, sizeof(m_inputState));
     memset(m_analogState, 0, sizeof(m_analogState));
 }
@@ -1644,7 +1827,7 @@ bool TicoCore::SaveState(const std::string &path)
     if (progressSize > 0 &&
         rc_client_serialize_progress_sized(m_rcClient, progress.data(), progressSize) == RC_OK)
     {
-        if (FILE *pf = fopen(progressPath.c_str(), "wb"))
+        if (FILE *pf = TicoSafeFile::Open(progressPath, "wb"))
         {
             fwrite(progress.data(), 1, progressSize, pf);
             fclose(pf);
@@ -1653,7 +1836,7 @@ bool TicoCore::SaveState(const std::string &path)
     else
     {
         // a stale file would restore progress from an older state
-        remove(progressPath.c_str());
+        TicoSafeFile::Remove(progressPath);
     }
     return written;
 }
@@ -1708,30 +1891,14 @@ bool TicoCore::LoadState(const std::string &path, bool rememberBeforeLoad)
         return false;
     }
 
-    FILE *fp = fopen(path.c_str(), "rb");
-    if (!fp)
+    std::vector<uint8_t> data;
+    if (!TicoSafeFile::ReadAll(path,data) || data.empty())
     {
         tico_debug_log("LoadState: File not found: %s", path.c_str());
         return false;
     }
 
-    fseek(fp, 0, SEEK_END);
-    size_t fileSize = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-
-    if (fileSize == 0)
-    {
-        fclose(fp);
-        return false;
-    }
-
-    std::vector<uint8_t> data(fileSize);
-    if (fread(data.data(), 1, fileSize, fp) != fileSize)
-    {
-        fclose(fp);
-        return false;
-    }
-    fclose(fp);
+    const size_t fileSize = data.size();
 
     // Flush audio
     if (m_audioFlushCallback)
@@ -1753,7 +1920,7 @@ bool TicoCore::LoadState(const std::string &path, bool rememberBeforeLoad)
         if (m_rcClient)
         {
             std::vector<uint8_t> progress;
-            if (FILE *pf = fopen(ProgressPath(path).c_str(), "rb"))
+            if (FILE *pf = TicoSafeFile::Open(ProgressPath(path), "rb"))
             {
                 fseek(pf, 0, SEEK_END);
                 const long progressSize = ftell(pf);
@@ -1935,7 +2102,21 @@ size_t TicoCore::AudioSampleBatchCallback(const int16_t *data, size_t frames)
 
 void TicoCore::InputPollCallback()
 {
-    // Input is polled externally
+#ifdef WOPLAY_SNES9X
+    auto* core = s_instance;
+    if (!core || !core->UsingMouse()) return;
+    int dx = 0, dy = 0;
+    const auto buttons = SDL_GetRelativeMouseState(&dx, &dy);
+    const int port = core->m_mousePort;
+    const auto motion = [&](int delta, unsigned axis) {
+        const int stick = core->m_analogState[port][0][axis];
+        return int16_t(std::clamp(delta + (std::abs(stick) > 6000 ? stick / 4096 : 0), -127, 127));
+    };
+    core->m_mouseInput[RETRO_DEVICE_ID_MOUSE_X] = motion(dx, 0);
+    core->m_mouseInput[RETRO_DEVICE_ID_MOUSE_Y] = motion(dy, 1);
+    core->m_mouseInput[RETRO_DEVICE_ID_MOUSE_LEFT] = (buttons & SDL_BUTTON_LMASK) || core->m_inputState[port][RETRO_DEVICE_ID_JOYPAD_B];
+    core->m_mouseInput[RETRO_DEVICE_ID_MOUSE_RIGHT] = (buttons & SDL_BUTTON_RMASK) || core->m_inputState[port][RETRO_DEVICE_ID_JOYPAD_A];
+#endif
 }
 
 int16_t TicoCore::InputStateCallback(unsigned port, unsigned device,
@@ -2106,6 +2287,8 @@ bool TicoCore::HandleEnvironment(unsigned cmd, void *data)
         return true;
     }
 
+    case RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER:
+        return false; // The frontend uploads the software frame supplied by the core.
     case RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE:
     {
         auto *sensors = (struct retro_sensor_interface *)data;
@@ -2131,7 +2314,11 @@ bool TicoCore::HandleEnvironment(unsigned cmd, void *data)
     {
         // mGBA joins "<dir>/<bios>": hand it the directory without its slash
         static std::string dir;
+#ifdef WOPLAY_PSP
+        dir = woplay_host::directory("module") + "/system";
+#else
         dir = m_systemDir;
+#endif
         while (dir.size() > 1 && dir.back() == '/')
             dir.pop_back();
         *(const char **)data = dir.c_str();
@@ -2190,6 +2377,9 @@ bool TicoCore::HandleEnvironment(unsigned cmd, void *data)
         if (!m_configLoaded)
             LoadConfig();
 
+#ifdef WOPLAY_PSP
+        if (std::strcmp(var->key,"ppsspp_backend")==0) { var->value="none"; return true; }
+#endif
         auto it = m_configOptions.find(var->key);
         if (it != m_configOptions.end())
         {
@@ -2353,7 +2543,9 @@ bool TicoCore::HandleEnvironment(unsigned cmd, void *data)
 
     default:
         // Log unhandled commands for debugging
-        if (base_cmd != 47 && base_cmd < 100) {
+        static bool logged[100]{};
+        if (base_cmd != 47 && base_cmd < 100 && !logged[base_cmd]) {
+            logged[base_cmd]=true;
             tico_debug_log("ENV: Unhandled cmd %u (0x%x) -> false", cmd, cmd);
         }
         break;
@@ -2377,9 +2569,17 @@ void TicoCore::HandleVideoRefresh(const void *data, unsigned width,
 int16_t TicoCore::HandleInputState(unsigned port, unsigned device,
                                    unsigned index, unsigned id)
 {
-    if (port >= 4)
+    if (port >= TicoInputPorts)
         return 0;
 
+#ifdef WOPLAY_SNES9X
+    if (device == RETRO_DEVICE_MOUSE && int(port) == m_mousePort && id < 4)
+        return m_mouseInput[id];
+#elif defined(WOPLAY_SATURN)
+    if (device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_BUTTON &&
+        (id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2))
+        return m_triggerPressure[port][id - RETRO_DEVICE_ID_JOYPAD_L2];
+#endif
     if (device == RETRO_DEVICE_JOYPAD)
     {
         if (id < 16)
@@ -2407,6 +2607,9 @@ void TicoCore::SetOption(const std::string &key, const std::string &value)
     std::string &stored = m_configOptions[key];
     if (stored == value)
         return;
+#ifdef WOPLAY_PSP
+    if (m_gameLoaded && key=="ppsspp_search_page") m_memoryGame=++memoryGameSequence;
+#endif
     stored = value;
     m_variablesUpdated = true;
 }
@@ -2506,6 +2709,19 @@ void TicoCore::SaveRAToken(const std::string& token)
 
 void TicoCore::RAIdentifyGame(rc_client_t* c, TicoCore* core)
 {
+#ifdef WOPLAY_PSP
+    const uint32_t console_id = 41;
+#elif defined(WOPLAY_SATURN)
+    const uint32_t console_id = 39;
+#elif defined(WOPLAY_GENESIS)
+    const auto slug = woplay_host::platform();
+    const uint32_t console_id = slug == "master-system" ? 11 : slug == "game-gear" ? 15 :
+        slug == "sega-cd" ? 9 : slug == "sg-1000" ? 33 : 1;
+#elif defined(WOPLAY_SNES9X)
+    const uint32_t console_id = 3;
+#elif defined(WOPLAY_FCEUMM)
+    const uint32_t console_id = 7; // RC_CONSOLE_NINTENDO
+#else
     // mGBA runs three consoles: tell them apart from the ROM itself, so a game
     // in an archive is identified too. A GBA header has 0x96 at 0xB2; a Game
     // Boy one sets bit 7 of 0x143 for Color games.
@@ -2515,6 +2731,7 @@ void TicoCore::RAIdentifyGame(rc_client_t* c, TicoCore* core)
         console_id = 5;
     else if (rom.size() > 0x143)
         console_id = (rom[0x143] & 0x80) ? 6 : 4; // RC_CONSOLE_GAMEBOY_COLOR : RC_CONSOLE_GAMEBOY
+#endif
     core->m_consoleId = console_id;
 
     tico_debug_log("RA: Identifying game... (Console ID: %u)", console_id);

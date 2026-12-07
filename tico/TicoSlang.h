@@ -55,6 +55,7 @@ struct ShaderSource
 struct Pass
 {
     std::string path;
+    unsigned layer = 0;
     std::string alias;          // preset aliasN, else #pragma name
     bool filterLinear = false;  // how this pass samples its Source
     bool filterSet = false;
@@ -89,6 +90,9 @@ struct Preset
 
 /// Parse a .slangp (following #reference) and preprocess every pass.
 /// On failure returns false and fills `error`.
+void SaveCombinedPreset(const std::string& output, const std::vector<std::string>& inputs,
+                        const std::map<std::string,float>& parameters, const std::string& layers = {},
+                        const std::vector<int>& sourceLayers = {});
 bool LoadPreset(const std::string &path, Preset &out, std::string &error);
 
 /// Build a single-pass preset from source text (the built-in stock pass).

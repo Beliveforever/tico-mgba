@@ -51,6 +51,7 @@ DisplayGeometry displayGeometry();
 bool shaderEnabled();
 std::string shaderPreferenceKey();
 std::uint64_t displayConfigRevision();
+std::uint64_t shaderFileRevision();
 std::string overlayPath();
 std::string cheatsFile(const char* extension);
 std::string cheatSwitchFile();
@@ -84,6 +85,7 @@ inline DisplayGeometry displayGeometry() { return {}; }
 inline bool shaderEnabled() { return true; }
 inline std::string shaderPreferenceKey() { return {}; }
 inline std::uint64_t displayConfigRevision() { return 0; }
+inline std::uint64_t shaderFileRevision() {return 0;}
 inline std::string overlayPath() { return {}; }
 inline std::string cheatsFile(const char*) { return {}; }
 inline std::string cheatSwitchFile() { return {}; }

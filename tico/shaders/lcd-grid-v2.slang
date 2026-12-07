@@ -1,10 +1,14 @@
 #version 450
 // Ported from tico's built-in OpenGL shader of the same name.
 
+#pragma parameter Wou_gain "Display gain" 1.5 0.5 2.5 0.05
+#pragma parameter Wou_gamma "Display gamma" 2.3 1.0 3.0 0.05
 layout(push_constant) uniform Push
 {
     vec4 SourceSize;
     vec4 OutputSize;
+    float Wou_gain;
+    float Wou_gamma;
 } params;
 
 layout(std140, set = 0, binding = 0) uniform UBO
@@ -40,8 +44,8 @@ layout(set = 0, binding = 2) uniform sampler2D Source;
 #define BSUBPIX_R 0.0
 #define BSUBPIX_G 0.0
 #define BSUBPIX_B 1.0
-#define u_gain 1.5
-#define u_gamma 2.3
+#define u_gain params.Wou_gain
+#define u_gamma params.Wou_gamma
 #define u_blacklevel 0.0
 #define u_ambient 0.0
 #define outgamma 2.2
