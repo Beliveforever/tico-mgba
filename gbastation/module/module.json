@@ -1,7 +1,7 @@
 {
   "id": "mgba",
   "name": "mGBA",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "nro": "woplay-mgba.nro",
   "executables": { "linux": "woplay-mgba", "macos": "woplay-mgba", "windows": "woplay-mgba.exe" },
   "settings": "../../config/cores/mgba/settings.json",
