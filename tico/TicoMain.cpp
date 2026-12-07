@@ -9,6 +9,10 @@
 #ifdef WOPLAY_HOST
 #include "../gbastation/session_data.hpp"
 #include "../gbastation/link_play.hpp"
+#include "../gbastation/netplay.hpp"
+#ifdef WOPLAY_SHARED_NETPLAY
+#include "woplay/menus/core_menu.hpp"
+#endif
 #include "../gbastation/rewind_hud.hpp"
 #include "woplay/input/actions.hpp"
 #include "woplay/ui_components/binding_capture.hpp"
@@ -2324,6 +2328,36 @@ static void ShowLibrary()
     OpenMenu();
 }
 
+#ifdef WOPLAY_SHARED_NETPLAY
+static uint16_t netplayButtons=0;
+
+static void ReadNetplayInput(SDL_GameController* pad){
+    const auto held=pad?SwitchButtonsHeld(pad):0;
+    const auto& def=hotkeyDefinitions[Menu];
+    const auto binding=woplay_host::option(def.key,def.fallback);
+    auto menu=ReadHotkey(binding,held);
+    if(!menu.down&&def.keyboard&&gbastation::input_binding::includesChord(binding,def.fallback))
+        menu=ReadHotkey(def.keyboard,held);
+    if(menu.down&&!hotkeyHeld[Menu])netplay::toggleMenu();
+    hotkeyHeld[Menu]=menu.down;
+    netplayButtons=0;
+    if(netplay::menuVisible()){
+        if(pad)FeedMenu(pad);
+        FeedMenuTouch();
+        return;
+    }
+    for(const auto& mapping:kButtonMappings){
+        const auto key=woplay_host::option(mapping.key,mapping.fallback);
+        if(MappingHeld(key,held&~menu.pad,true,nullptr,&menu.keys))
+            netplayButtons|=uint16_t(1u<<mapping.retroId);
+    }
+    if(g_waitGameInput){
+        if(!netplayButtons&&!menu.down)g_waitGameInput=false;
+        netplayButtons=0;
+    }
+}
+#endif
+
 void HandleInput()
 {
     SDL_GameController *controllers[TicoInputPorts] = {};
@@ -2342,6 +2376,12 @@ void HandleInput()
 #ifdef WOPLAY_HOST
 #ifdef WOPLAY_GBA_LINK
     if(linkplay::active())return;
+#endif
+#ifdef WOPLAY_SHARED_NETPLAY
+    if(netplay::active()){
+        ReadNetplayInput(numControllers?controllers[0]:nullptr);
+        return;
+    }
 #endif
 #endif
     RunMenuAction();
@@ -2492,6 +2532,14 @@ void Render()
         LOG_DEBUG("RENDER", "Frame %d: Render starting", frameCount);
     }
 
+#ifdef WOPLAY_SHARED_NETPLAY
+    if(netplay::active()){
+        netplay::poll();
+        if(netplay::menuVisible())OpenMenu();
+        else CloseMenu();
+    }
+#endif
+
 #ifdef __SWITCH__
     UpdateScreenMode();
 #endif
@@ -2565,6 +2613,12 @@ void Render()
     int emulatedFrames=0;
 
 #ifdef WOPLAY_HOST
+#ifdef WOPLAY_SHARED_NETPLAY
+    if(g_core&&netplay::active()) {
+        if(g_menuOpen)ResetFramePacing();
+        else emulatedFrames=netplay::advance(FramesToEmulate(),netplayButtons);
+    } else
+#endif
     if(g_core&&rewindVisible) {
         ResetFramePacing();
         g_core->Idle();
@@ -2613,6 +2667,9 @@ void Render()
     const auto gameFrame = DrawGame(cmd, ImGui::GetBackgroundDrawList(), displaySize);
     if(!rewindVisible)UpdateHud(ImGui::GetIO().DeltaTime,emulatedFrames,rewindActive);
     if (woplay_host::active()) {
+#ifdef WOPLAY_SHARED_NETPLAY
+        const auto roomPage=netplay::menuVisible()?std::optional(netplay::subpage()):std::nullopt;
+#endif
         woplay_menu::draw(g_core.get(),gameFrame,[gameFrame](ImVec2 point) {
             if(g_lastFrame.data.empty()||!g_lastFrame.width||!g_lastFrame.height||gameFrame.z<=0||gameFrame.w<=0)
                 return 0.F;
@@ -2630,7 +2687,11 @@ void Render()
                 return table;
             }();
             return .2126F*linear[color[0]]+.7152F*linear[color[1]]+.0722F*linear[color[2]];
-        });
+        }
+#ifdef WOPLAY_SHARED_NETPLAY
+        ,roomPage?&*roomPage:nullptr
+#endif
+        );
         if(g_core&&g_core->CanUndoLoadState()&&!g_menuOpen&&!rewindVisible)
             woplay_menu::drawLoadUndoHint(std::chrono::duration<float>(g_loadUndoUntil-FrameClock::now()).count());
     }
@@ -2704,6 +2765,8 @@ void Render()
 
 #ifdef WOPLAY_EMBEDDED_IOS
 extern "C" int woplay_mgba_main(int argc, char **argv)
+#elif defined(WOPLAY_POSIX_MODULE)
+extern "C" __attribute__((visibility("default"))) int woplay_core_run_v1(int argc, char **argv)
 #else
 int main(int argc, char *argv[])
 #endif
@@ -2985,6 +3048,12 @@ int main(int argc, char *argv[])
     }
 
     LOG_INFO("HOME", "Starting cleanup...");
+#ifdef WOPLAY_SHARED_NETPLAY
+    if(!netplay::close()){
+        g_woplayAutoSaved=true;
+        woplayError="Could not restore the guest's local state";
+    }
+#endif
 #if defined(WOPLAY_HOST) && defined(WOPLAY_GBA_LINK)
     if(linkplay::playing())g_woplayAutoSaved=true;
     TicoVulkan::WaitIdle();

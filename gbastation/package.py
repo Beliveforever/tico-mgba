@@ -17,7 +17,7 @@ def bundle_macos(module, build):
     cache = (build / "CMakeCache.txt").read_text()
     molten = next(line.split("=", 1)[1] for line in cache.splitlines()
                   if line.startswith("MOLTENVK:FILEPATH="))
-    files = [module / "woplay-mgba", module / "libMoltenVK.dylib"]
+    files = [module / "woplay-mgba", module / "libMoltenVK.dylib", module / "woplay-mgba.dylib"]
     shutil.copy2(molten, files[1])
     for prefix in (Path("/opt/homebrew"), Path("/usr/local")):
         sdl3 = prefix / "opt/sdl3/lib/libSDL3.dylib"

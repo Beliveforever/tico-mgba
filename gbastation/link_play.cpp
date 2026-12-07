@@ -513,7 +513,6 @@ void entryPage(Session& s,TicoCore& single,const Board& b){
     const float w=(b.width-38)/2, left=10, right=left+w+18, y=92;
     for(int i=0;i<2;++i){
         float x=i?right:left;
-        b.box(b.rect(x,y,w,271),card);
         auto tile=b.rect(x+18,y+18,46,46);
         b.box(tile,card,11);
         if(i){
@@ -664,10 +663,6 @@ void leaveDialog(Session& s,float scale){
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{22*scale,16*scale});
     if(ImGui::BeginPopupModal(id,nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings)){
         Board b{scale};
-        const auto at=ImGui::GetWindowPos(),sz=ImGui::GetWindowSize();
-        const ui::Rect bounds{at,{at.x+sz.x,at.y+sz.y}};
-        b.box(bounds,card,18);
-        b.draw.AddRectFilled(bounds.min,bounds.max,IM_COL32(8,8,10,108),18*scale);
         b.label(1,2,26,"离开房间");
         b.label(1,51,17,s.kind==Kind::Host?"离开将关闭房间，并断开所有玩家的连接。":"离开后将断开与当前房间的连接。",muted);
         float half=(b.width-12)/2;
@@ -720,7 +715,10 @@ void panel(Session& s,TicoCore& single,const std::vector<SDL_GameController*>& p
         if(button("restart","确认重启",scale,half,false,true)){if(s.kind==Kind::Guest)beginRoom(s,single,false);else start(s,single);}
         break;
     }
-    case Page::Lobby: roomPage(s,Board{scale});leaveDialog(s,scale);break;
+    case Page::Lobby:
+        if(!s.leavePrompt)roomPage(s,Board{scale});
+        leaveDialog(s,scale);
+        break;
     case Page::Pause:{
         heading("联机暂停",scale);
         if(canResume(s)&&button("resume","继续游戏",scale))resume(s);

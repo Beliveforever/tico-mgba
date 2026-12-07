@@ -1,9 +1,9 @@
 {
   "id": "mgba",
   "name": "mGBA",
-  "version": "0.0.6",
+  "version": "0.0.9",
   "nro": "woplay-mgba.nro",
-  "executables": { "macos": "woplay-mgba", "windows": "woplay-mgba.exe" },
+  "executables": { "linux": "woplay-mgba", "macos": "woplay-mgba", "windows": "woplay-mgba.exe" },
   "settings": "../../config/cores/mgba/settings.json",
   "profileStorageVersion": 1,
   "hostSessionVersion": 1,

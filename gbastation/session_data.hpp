@@ -14,6 +14,7 @@ const emulation::Module& module();
 const emulation::Json& theme();
 emulation::Json displaySetting(const std::string& key);
 void changeDisplay(const std::string& key, const emulation::Json& value);
+void applyDisplayEffects(emulation::DisplayEffectsScope scope);
 const emulation::DisplayConfig& displayPreferences();
 const std::string& configuredShaderPath();
 void updateShaderSettings(const emulation::Json& values);
@@ -25,6 +26,7 @@ void changeDisplayScope(const std::string& key, bool apply, const std::string& p
 void changeShaderParameter(const std::string& id, const emulation::Json& value);
 void resetShaderParameters();
 void chooseDisplayPreset(const std::string& id);
+void saveCurrentDisplayPreset(const std::string& name);
 emulation::Json setting(const std::string& key, bool game);
 bool overrides(const std::string& key);
 void changeSetting(const std::string& key, const emulation::Json& value, bool game);

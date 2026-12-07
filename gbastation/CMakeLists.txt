@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.21)
 project(WoPlay_mGBA LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
+if(UNIX AND NOT CMAKE_CROSSCOMPILING)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 set(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(frontend_default "${ROOT}/../WoPlay")
 if(NOT EXISTS "${frontend_default}/CMakeLists.txt")
@@ -84,7 +87,8 @@ elseif(WOPLAY_EMBEDDED_IOS)
     add_library(woplay-mgba STATIC ${sources})
     target_compile_definitions(woplay-mgba PRIVATE WOPLAY_EMBEDDED_IOS)
 else()
-    add_executable(woplay-mgba ${sources})
+    include("${CMAKE_CURRENT_SOURCE_DIR}/desktop_module.cmake")
+    woplay_add_session_host(woplay-mgba ${sources})
 endif()
 target_include_directories(woplay-mgba PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
     "${FRONTEND}/modules/frontend/src/online" "${FRONTEND}/modules/rendering/src/effects" "${IMGUI}" "${IMGUI}/backends"
@@ -126,7 +130,8 @@ if(GBS_PLATFORM STREQUAL "switch")
     file(GLOB_RECURSE tico_romfs_assets CONFIGURE_DEPENDS
         "${TICO}/assets/*" "${TICO}/fonts/*" "${TICO}/lang/*" "${TICO}/shaders/*")
     add_custom_command(OUTPUT core.nacp
-        COMMAND "${NACPTOOL}" --create "WoPlay mGBA" "WoPlay" "${module_version}" core.nacp VERBATIM)
+        COMMAND "${NACPTOOL}" --create "WoPlay mGBA" "WoPlay" "${module_version}" core.nacp
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/module/module.json" VERBATIM)
     add_custom_command(OUTPUT woplay-mgba.nro
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${TICO_ROMFS}/module"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${TICO}/assets" "${TICO_ROMFS}/assets"
@@ -161,6 +166,8 @@ elseif(GBS_PLATFORM STREQUAL "windows")
         PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
         POST_EXCLUDE_REGEXES ".*[/\\\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\\\].*"
         RUNTIME DESTINATION .)
+elseif(GBS_PLATFORM STREQUAL "linux")
+    woplay_link_posix(woplay-mgba)
 elseif(GBS_PLATFORM STREQUAL "android")
     set(WOPLAY_ANDROID_SDL_LIBRARY "" CACHE FILEPATH "SDL2 shared library from the WoPlay Android build")
     set(WOPLAY_SDL_MIXER_SOURCE "" CACHE PATH "SDL_mixer source for Android")
@@ -230,7 +237,7 @@ elseif(GBS_PLATFORM STREQUAL "macos" OR WOPLAY_EMBEDDED_IOS)
     if(WOPLAY_EMBEDDED_IOS)
         return()
     endif()
-    install(TARGETS woplay-mgba RUNTIME DESTINATION .)
+    install(TARGETS woplay-mgba LIBRARY DESTINATION .)
 else()
     message(FATAL_ERROR "WoPlay mGBA does not have a build for ${GBS_PLATFORM}")
 endif()

@@ -1,6 +1,5 @@
 #include "core_identity.hpp"
 #include "session_host.hpp"
-#include "overlay_config.hpp"
 #include "session_data.hpp"
 #include "woplay/emulation/display_config.hpp"
 #include "woplay/emulation/game_storage.hpp"
@@ -54,12 +53,6 @@ void reload() {
     displayConfig = emulation::resolveDisplay(core,uuid);
     shaderPath = emulation::displayAssetPath(core,root,"shaders",displayConfig.values.at("shaderPreset")).generic_u8string();
     overlayFile = emulation::displayAssetPath(core,root,"overlays",displayConfig.values.at("overlay")).generic_u8string();
-    if (displayConfig.values.value("overlayEnabled",false) && !overlayFile.empty()) {
-        const auto cfg=overlay_config::read(fs::u8path(overlayFile));
-        if (cfg.is_object() && displayConfig.values.value("adjustedOverlay",std::string{})!=displayConfig.values.value("overlay",std::string{}))
-            for(auto key:{"mode","scale","offsetX","offsetY","integer","customFrame"})
-                if(cfg.contains(key)) displayConfig.values[key]=cfg[key];
-    }
     ++displayRevision;
 }
 
@@ -474,18 +467,14 @@ void changeDisplay(const std::string& key, const Json& value) {
     if (!value.is_null() && (key == "overlay" || key == "shaderPreset"))
         stored = emulation::displayAssetReference(core,root,key == "overlay" ? "overlays" : "shaders",
                                                    fs::u8path(value.get<std::string>()));
-    Json changes={{key,stored}};
-    const auto overlay=displayConfig.values.value("overlay",std::string{});
-    if(displayConfig.values.value("overlayEnabled",false) && !overlayFile.empty() &&
-       displayConfig.values.value("adjustedOverlay",std::string{})!=overlay &&
-       (key=="mode" || key=="customFrame" || key=="scale" || key=="offsetX" || key=="offsetY" || key=="integer")){
-        for(auto field:{"mode","customFrame","scale","offsetX","offsetY","integer"})
-            if(key!=field)changes[field]=displayConfig.values.at(field);
-        changes["adjustedOverlay"]=overlay;
-    }
-    if(!stored.is_null())emulation::editDisplayValues(core,launchingGame()?uuid:std::string{},changes);
+    if (!stored.is_null()) emulation::editDisplayValues(core,launchingGame()?uuid:std::string{},{{key,stored}});
     else if(launchingGame())emulation::editGameDisplayValue(core,uuid,key,nullptr);
     else emulation::saveDisplayValue(core,{},key,nullptr);
+    reload();
+}
+
+void applyDisplayEffects(emulation::DisplayEffectsScope scope) {
+    emulation::applyDisplayEffects(core,displayConfig.values,scope);
     reload();
 }
 
@@ -531,8 +520,12 @@ void changeShaderParameter(const std::string& id, const Json& value) {
 }
 void resetShaderParameters() { emulation::resetDisplayShaderParameters(core,uuid,shaderPreferenceKey()); reload(); }
 void chooseDisplayPreset(const std::string& id) {
-    if (launchingGame()) emulation::chooseGameDisplayPreset(core,uuid,id);
-    else emulation::selectDisplayPreset(core,{},id);
+    if (launchingGame() && id.empty()) emulation::saveDisplayScope(core,uuid,false);
+    else emulation::selectDisplayPreset(core,uuid,id);
+    reload();
+}
+void saveCurrentDisplayPreset(const std::string& name) {
+    emulation::saveDisplayPreset(core,uuid,name);
     reload();
 }
 std::string shaderPreferenceKey() { return previewPath.empty()?displayConfig.values.value("shaderPreset",std::string{}):"@preview"; }

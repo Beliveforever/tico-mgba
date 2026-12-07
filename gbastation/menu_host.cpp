@@ -7,6 +7,7 @@
 #include "link_play.hpp"
 #ifdef WOPLAY_SHADER_WORKSPACE
 #include "shader_workspace.hpp"
+#include "netplay.hpp"
 #endif
 #include "menu_effects.hpp"
 #include "session_host.hpp"
@@ -14,6 +15,7 @@
 #include "TicoCore.h"
 #include "TicoSlang.h"
 #include "overlay_submission.hpp"
+#include <zlib.h>
 #include "TicoSafeFile.h"
 #include "woplay/emulation/local_profiles.hpp"
 #include "TicoUtils.h"
@@ -198,10 +200,6 @@ std::vector<std::pair<std::string,std::string>> overlays() {
                 if(folder.rfind(system,0)==0 && (folder.size()==system.size() ||
                     !std::isalnum(static_cast<unsigned char>(folder[system.size()]))))matches=true;
             }
-            if(!matches && *rel.begin()=="community"){
-                const auto cfg=overlay_config::read(file);
-                matches=cfg.is_object() && cfg.contains("system") && cfg["system"]==system;
-            }
             if (!matches) continue;
         }
         result.emplace_back(file.filename().u8string(),file.generic_u8string());
@@ -369,6 +367,9 @@ std::string translate(const std::string& key) {
         {"整数倍","Integer"}, {"自定义","Custom"}, {"整数倍缩放倍率","Integer scale"}, {"自动","Auto"},
         {"水平偏移","Horizontal offset"}, {"垂直偏移","Vertical offset"},
         {"缩放比例","Scale"}, {"复原","Restore defaults"}, {"个性化设置","Appearance"},
+        {"预设","Presets"}, {"保存当前画面设置为预设","Save current display as preset"},
+        {"保存画面预设","Save display preset"}, {"使用全局画面","Use global display"},
+        {"恢复默认画面","Restore default display"},
         {"遮罩","Overlay"}, {"着色器","Shader"}, {"启用遮罩","Enable overlay"}, {"选择遮罩图片","Choose overlay"}, {"未选择","None"},
         {"着色器设置","Shader settings"}, {"启用着色器","Enable shader"},
         {"无法读取遮罩图片","Cannot read overlay image"},
@@ -453,6 +454,14 @@ bool initialize(std::function<void()> settingsChanged) {
             if(running&&running->IsGBARom())linkplay::open();
             else notify("当前游戏不支持 GBA 通信线");
         };
+#elif defined(WOPLAY_SHARED_NETPLAY)
+        if(woplay_host::launchingGame()
+#ifdef WOPLAY_GENESIS
+           &&woplay_host::platform()=="md"
+#endif
+        )actions.multiplayer=[]{
+            if(running)netplay::open(*running);
+        };
 #endif
         actions.resumePolicy = woplay_host::resumePolicy;
         actions.setResumePolicy = [](const std::string& mode) {
@@ -488,6 +497,10 @@ bool initialize(std::function<void()> settingsChanged) {
 #endif
         actions.displaySetting = woplay_host::displaySetting;
         actions.displayPreferences = woplay_host::displayPreferences;
+        actions.applyDisplayEffects = [](emulation::DisplayEffectsScope scope) {
+            try { woplay_host::applyDisplayEffects(scope); }
+            catch (const std::exception& error) { notify(error.what()); }
+        };
         if (woplay_host::launchingGame()) actions.changeDisplayScope = [](const std::string& key,bool apply,const std::string& parameter) {
             try { woplay_host::changeDisplayScope(key,apply,parameter); }
             catch (const std::exception& error) { notify(error.what()); }
@@ -495,6 +508,10 @@ bool initialize(std::function<void()> settingsChanged) {
         actions.selectDisplayPreset = [](const std::string& id) {
             try { woplay_host::chooseDisplayPreset(id); }
             catch (const std::exception& error) { notify(error.what()); }
+        };
+        actions.saveDisplayPreset = [](const std::string& name) {
+            try { woplay_host::saveCurrentDisplayPreset(name); return true; }
+            catch (const std::exception& error) { notify(error.what()); return false; }
         };
         actions.setDisplaySetting = [](const std::string& key, const emulation::Json& value) {
             try { woplay_host::changeDisplay(key,value); }
@@ -536,9 +553,7 @@ bool initialize(std::function<void()> settingsChanged) {
         actions.importOverlay=[](const std::string& path){
             try{
                 auto src=fs::u8path(path);
-                auto bytes=overlay_config::fileBytes(src);
-                auto cfg=overlay_config::read(src);
-                if(cfg.is_object())bytes=overlay_config::embed(bytes,cfg);
+                const auto bytes=overlay_submission::fileBytes(src);
                 const auto hash=std::to_string(crc32(0,reinterpret_cast<const Bytef*>(bytes.data()),bytes.size()));
                 auto folder=woplay_host::module().configFile.parent_path()/"assets"/hash/"imported";
                 fs::create_directories(folder);auto dest=folder/src.filename();
@@ -552,9 +567,8 @@ bool initialize(std::function<void()> settingsChanged) {
             const auto file=fs::u8path(woplay_host::displaySetting("overlay").get<std::string>());
             if(file.parent_path().filename()!="imported")return;
             const auto profile=emulation::profileDirectory(fs::u8path(woplay_host::directory("root")),woplay_host::currentProfileId());
-            emulation::Json cfg={{"system",woplay_host::platform()}};
-            for(auto key:{"mode","integer","scale","offsetX","offsetY","customFrame","overlayLayer"})cfg[key]=woplay_host::displaySetting(key);
-            submission=std::async(std::launch::async,overlay_config::submit,profile/"online-account.json",file,cfg,"overlay-"+emulation::newProfileId(),woplay_host::platform());
+            submission=std::async(std::launch::async,overlay_submission::submit,
+                                  profile/"online-account.json",file,"overlay-"+emulation::newProfileId(),woplay_host::platform());
             notify("正在上传遮罩");
         };
         actions.translate = translate;

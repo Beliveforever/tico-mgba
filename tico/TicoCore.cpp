@@ -189,7 +189,7 @@ bool TicoCore::SaveSaveData()
 }
 
 bool TicoCore::SavePersistent() {
-    if (!m_gameLoaded) return true;
+    if (!m_gameLoaded || m_netplayGuest) return true;
 #ifdef WOPLAY_HOST
     try {
 #endif
@@ -1095,6 +1095,8 @@ bool TicoCore::LoadGame(const std::string &path)
         TicoSafeFile::MakeDirs(dir.u8string());
         m_contentPath = (dir / std::filesystem::u8path(member).filename()).u8string();
         if (!TicoSafeFile::Write(m_contentPath, m_romData.data(), m_romData.size(), 0)) return false;
+    } else if (TicoConfig::CURRENT_SLUG=="md") {
+        if (!ReadRomFile(path,m_romData,-1)) return false;
     }
     retro_game_info gameInfo{};
     gameInfo.path = m_contentPath.c_str();
@@ -1272,6 +1274,89 @@ void TicoCore::RunFrame()
         cbs = std::move(m_raPendingCallbacks);
     }
     for(auto& cb : cbs) cb();
+}
+
+#ifdef WOPLAY_GENESIS
+extern "C" size_t tico_netplay_extra_size();
+extern "C" void tico_netplay_read_extra(uint8_t*);
+extern "C" void tico_netplay_write_extra(const uint8_t*);
+extern "C" size_t tico_netplay_sram_size();
+#endif
+
+namespace {
+constexpr unsigned netplayMemory[]={RETRO_MEMORY_SAVE_RAM,RETRO_MEMORY_RTC};
+size_t netplayMemorySize(unsigned kind){
+#ifdef WOPLAY_GENESIS
+    // Genesis Plus GX reports only the portion of SRAM that has changed during play.
+    if (kind==RETRO_MEMORY_SAVE_RAM) return tico_netplay_sram_size();
+#endif
+    return retro_get_memory_size(kind);
+}
+size_t netplayStateSize(size_t size){
+    for (auto kind:netplayMemory) size+=netplayMemorySize(kind);
+#ifdef WOPLAY_GENESIS
+    size+=tico_netplay_extra_size();
+#endif
+    return size;
+}
+}
+
+std::vector<uint8_t> TicoCore::CaptureNetplayState() const
+{
+    const auto size=m_gameLoaded?retro_serialize_size():0;
+    if (!size || netplayStateSize(size)>4*1024*1024) return {};
+    std::vector<uint8_t> state(netplayStateSize(size));
+    if (!retro_serialize(state.data(),size)) return {};
+    auto* cursor=state.data()+size;
+    for (const auto kind:netplayMemory) {
+        const auto bytes=netplayMemorySize(kind);
+        if (!bytes) continue;
+        const auto* memory=retro_get_memory_data(kind);
+        if (!memory) return {};
+        std::memcpy(cursor,memory,bytes);
+        cursor+=bytes;
+    }
+#ifdef WOPLAY_GENESIS
+    tico_netplay_read_extra(cursor);
+#endif
+    return state;
+}
+
+bool TicoCore::RestoreNetplayState(const std::vector<uint8_t>& state)
+{
+    const auto size=m_gameLoaded?retro_serialize_size():0;
+    if (!size || state.size()!=netplayStateSize(size) || !retro_unserialize(state.data(),size)) return false;
+    const auto* cursor=state.data()+size;
+    for (const auto kind:netplayMemory) {
+        const auto bytes=netplayMemorySize(kind);
+        if (!bytes) continue;
+        auto* memory=retro_get_memory_data(kind);
+        if (!memory || bytes>static_cast<size_t>(state.data()+state.size()-cursor)) return false;
+        std::memcpy(memory,cursor,bytes);
+        cursor+=bytes;
+    }
+#ifdef WOPLAY_GENESIS
+    if (static_cast<size_t>(state.data()+state.size()-cursor)!=tico_netplay_extra_size()) return false;
+    tico_netplay_write_extra(cursor);
+#endif
+    return true;
+}
+
+bool TicoCore::CanStartNetplay() const
+{
+    return m_gameLoaded && !IsHardcoreActive() && m_searchFreezes.empty() &&
+        std::none_of(m_cheats.begin(),m_cheats.end(),[](const Cheat& cheat){return cheat.enabled;});
+}
+
+void TicoCore::RunNetplayFrame(uint16_t first,uint16_t second)
+{
+    ClearInputs();
+    for (unsigned button=0;button<16;++button) {
+        SetInputState(0,button,(first>>button)&1);
+        SetInputState(1,button,(second>>button)&1);
+    }
+    retro_run();
+    if (woplay_host::active()) woplay_host::frame();
 }
 
 void TicoCore::Reset()

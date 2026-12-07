@@ -26,3 +26,7 @@
 #if defined(WOPLAY_GBA_LINK) || defined(WOPLAY_GENESIS) || defined(WOPLAY_FCEUMM) || defined(WOPLAY_SNES9X)
 #define WOPLAY_SHADER_WORKSPACE
 #endif
+
+#if defined(WOPLAY_HOST) && (defined(WOPLAY_FCEUMM) || defined(WOPLAY_SNES9X) || defined(WOPLAY_GENESIS))
+#define WOPLAY_SHARED_NETPLAY
+#endif

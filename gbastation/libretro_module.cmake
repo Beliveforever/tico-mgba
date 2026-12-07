@@ -1,18 +1,28 @@
-add_executable(${target} "${HOST}/session_host.cpp" "${HOST}/menu_host.cpp" "${HOST}/state_store.cpp" "${HOST}/menu_effects.cpp" "${HOST}/rewind_hud.cpp"
+include("${HOST}/desktop_module.cmake")
+woplay_add_session_host(${target} "${HOST}/session_host.cpp" "${HOST}/menu_host.cpp" "${HOST}/state_store.cpp" "${HOST}/menu_effects.cpp" "${HOST}/rewind_hud.cpp"
     "${TICO}/TicoMain.cpp" "${TICO}/TicoCore.cpp" "${TICO}/UsbStorage.cpp" "${TICO}/TicoVulkan.cpp" "${TICO}/TicoShaderChain.cpp" "${TICO}/TicoSlang.cpp"
     "${TICO}/overlay/imgui_overlay.cpp" "${TICO}/overlay/overlay_ui.cpp" "${TICO}/overlay/ra_alerts.cpp" "${TICO}/overlay/tico_config.cpp" "${TICO}/overlay/translation_manager.cpp"
     "${TICO}/deps/SPIRV-Reflect/spirv_reflect.c" "${IMGUI}/backends/imgui_impl_vulkan.cpp")
 if(core_definition STREQUAL "WOPLAY_SNES9X" OR core_definition STREQUAL "WOPLAY_GENESIS")
-    target_sources(${target} PRIVATE "${HOST}/shader_workspace.cpp")
+    target_sources(${target} PRIVATE "${HOST}/shader_workspace.cpp" "${HOST}/netplay.cpp" "${HOST}/link_room.cpp")
 endif()
-set(module_descriptor "${CMAKE_CURRENT_SOURCE_DIR}/module.json")
+if(NOT DEFINED module_descriptor)
+    set(module_descriptor "${CMAKE_CURRENT_SOURCE_DIR}/module.json")
+endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${module_descriptor}")
 file(READ "${module_descriptor}" descriptor_json)
-string(JSON core_version GET "${descriptor_json}" version)
+if(NOT DEFINED core_version)
+    string(JSON core_version GET "${descriptor_json}" version)
+endif()
 target_compile_definitions(${target} PRIVATE WOPLAY_HOST ${core_definition} IMGUI_IMPL_VULKAN_NO_PROTOTYPES TICO_APP_VERSION="${core_version}")
 target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" "${FRONTEND}/modules/frontend/src/online" "${FRONTEND}/modules/rendering/src/effects"
     "${IMGUI}" "${IMGUI}/backends" "${FRONTEND}/third_party/json/include/nlohmann" "${TICO}" "${TICO}/deps" "${TICO}/deps/volk" "${TICO}/deps/vulkan-headers" "${TICO}/deps/SPIRV-Reflect" "${LRC}/include")
-target_link_libraries(${target} PRIVATE gbs::core_ui "-Wl,--start-group" ${core_libraries} "-Wl,--end-group" rcheevos glslang glslang-default-resource-limits Threads::Threads)
+if(APPLE)
+    set(host_core_libraries ${core_libraries})
+else()
+    set(host_core_libraries "-Wl,--start-group" ${core_libraries} "-Wl,--end-group")
+endif()
+target_link_libraries(${target} PRIVATE gbs::core_ui ${host_core_libraries} rcheevos glslang glslang-default-resource-limits Threads::Threads)
 if(GBS_PLATFORM STREQUAL "switch")
     target_sources(${target} PRIVATE "${TICO}/TicoStubs.cpp")
     set(MESA_NVK_DIR "${ROOT}/../mesa-switch/builddir-gbs-switch" CACHE PATH "Switch Mesa NVK build")
@@ -74,6 +84,9 @@ elseif(GBS_PLATFORM STREQUAL "windows")
         PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
         POST_EXCLUDE_REGEXES ".*[/\\\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\\\].*"
         RUNTIME DESTINATION .)
+elseif(GBS_PLATFORM MATCHES "^(linux|macos)$")
+    target_sources(${target} PRIVATE "${TICO}/deps/volk/volk.c" "${IMGUI}/backends/imgui_impl_sdl2.cpp")
+    woplay_link_posix(${target})
 else()
     message(FATAL_ERROR "Unsupported ${core_name} module platform: ${GBS_PLATFORM}")
 endif()
