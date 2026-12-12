@@ -469,6 +469,16 @@
               ]
             },
             {
+              "key": "fast_forward_music",
+              "label": "settings_mgba_fast_forward_music",
+              "type": "enum",
+              "default": "disabled",
+              "choices": [
+                {"label": "Off", "value": "disabled"},
+                {"label": "On", "value": "enabled"}
+              ]
+            },
+            {
               "key": "fast_forward_mode",
               "label": "settings_mgba_fast_forward_mode",
               "type": "enum",

@@ -2011,10 +2011,10 @@ static int FramesToEmulate()
 {
     const auto fps=g_core->GetFPS();
     if(fps<=0)return 0;
+    if(!g_audio.IsFastForwarding())g_audio.SetCoreSampleRate(g_core->GetSampleRate());
     if(fps!=g_pacedFps){
         g_pacedFps=fps;
         ResetFramePacing();
-        g_audio.SetCoreSampleRate(g_core->GetSampleRate());
         LOG_INFO("AUDIO","Core clock %.3f fps, %.0f Hz",fps,g_core->GetSampleRate());
     }
     const auto now=FrameClock::now();
@@ -2586,8 +2586,16 @@ void Render()
         if (frameCount <= 3)
             LOG_DEBUG("RENDER", "Frame %d: Calling RunFrame", frameCount);
         emulatedFrames=FramesToEmulate();
+        const auto speed=g_audio.IsFastForwarding()?OverlayConfig::GetConfigValue("fast_forward_speed","200"):"100";
+        const bool sync=g_audio.IsFastForwarding()&&speed!="unlimited"&&
+            OverlayConfig::GetConfigValue("fast_forward_music","disabled")=="enabled";
         for(int frames=emulatedFrames;frames>0;--frames)
         {
+            const auto event=g_core->MusicEvent(sync);
+            if(g_audio.IsFastForwarding()){
+                const double rate=event.supported?std::clamp(std::atoi(speed.c_str()),100,400)/100.0:1.0;
+                g_audio.SetEventAudio(event.supported,event.changed,g_core->GetSampleRate()*rate);
+            }
 #ifdef WOPLAY_HOST
             if(woplay_host::active())ApplyRapidFire();
 #endif

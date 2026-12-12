@@ -106,6 +106,7 @@
     "settings_mgba_display_size": "尺寸",
     "settings_mgba_fast_forward_hotkey": "快进按键",
     "settings_mgba_fast_forward_mode": "快进模式",
+    "settings_mgba_fast_forward_music": "倍速音乐事件同步（实验性）",
     "settings_mgba_fast_forward_speed": "快进速度",
     "settings_mgba_filter_level": "滤镜级别",
     "settings_mgba_force_gb_player": "强制 GB Player",

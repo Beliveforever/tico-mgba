@@ -88,7 +88,7 @@ rendering::TextureHandle focusGradient, gameIcon, playerAvatar, overlayTexture, 
 std::future<resources::Image> pauseBackgroundDecode;
 ui::ImageRegion pauseBackground;
 std::string overlayFile;
-std::map<std::string,rendering::TextureHandle> overlayThumbs;
+std::map<std::string,ui::ImageRegion> overlayThumbs;
 std::future<void> submission;
 std::future<std::pair<std::string,resources::Image>> pendingThumbnail;
 std::optional<woplay_host::StateRequest> pendingState;
@@ -515,10 +515,10 @@ bool initialize(std::function<void()> settingsChanged) {
         actions.overlayThumbnail=[](const std::string& path){
             if(pendingThumbnail.valid() && pendingThumbnail.wait_for(std::chrono::seconds(0))==std::future_status::ready){
                 auto [file,image]=pendingThumbnail.get();
-                overlayThumbs.emplace(file,upload(image));
+                overlayThumbs.emplace(file,ui::ImageRegion{textures.textureRef(upload(image)),{0,0},{1,1},{float(image.width),float(image.height)}});
             }
             auto it=overlayThumbs.find(path);
-            if(it!=overlayThumbs.end())return textures.textureRef(it->second);
+            if(it!=overlayThumbs.end())return it->second;
             if(!pendingThumbnail.valid())pendingThumbnail=std::async(std::launch::async,[path]{
                 std::string error;auto image=resources::loadImageFile(path,error);
                 resources::Image thumb;
@@ -531,7 +531,7 @@ bool initialize(std::function<void()> settingsChanged) {
                 }
                 return std::make_pair(path,std::move(thumb));
             });
-            return ImTextureRef{};
+            return ui::ImageRegion{};
         };
         actions.importOverlay=[](const std::string& path){
             try{

@@ -86,6 +86,7 @@
     "settings_mgba_display_size": "Größe",
     "settings_mgba_fast_forward_hotkey": "Vorspul-Taste",
     "settings_mgba_fast_forward_mode": "Vorspul-Modus",
+    "settings_mgba_fast_forward_music": "Fast-forward music sync (experimental)",
     "settings_mgba_fast_forward_speed": "Vorspul-Geschwindigkeit",
     "settings_mgba_filter_level": "Audiofilterstufe",
     "settings_mgba_force_gb_player": "Game-Boy-Player-Rumble",

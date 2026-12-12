@@ -94,6 +94,7 @@ private:
     TicoVulkan::Buffer m_quadBuffer;
     VkSampler m_samplers[2][2][4] = {}; // [linear][mipmap][wrap]
 
+    ImTextureID m_sourceId = ImTextureID_Invalid;
     ImTextureID m_outputId = ImTextureID_Invalid;
 
     friend struct Runtime;

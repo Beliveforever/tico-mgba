@@ -87,6 +87,7 @@
     "settings_mgba_display_size": "サイズ",
     "settings_mgba_fast_forward_hotkey": "早送りボタン",
     "settings_mgba_fast_forward_mode": "早送りモード",
+    "settings_mgba_fast_forward_music": "Fast-forward music sync (experimental)",
     "settings_mgba_fast_forward_speed": "早送りの速度",
     "settings_mgba_filter_level": "フィルターレベル",
     "settings_mgba_force_gb_player": "GB Player強制",

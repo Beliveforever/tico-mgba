@@ -583,6 +583,8 @@ void TicoShaderChain::Shutdown()
     for (Buffer &b : m_staging)
         TicoVulkan::DeferDestroyBuffer(b);
     TicoVulkan::DeferDestroyBuffer(m_quadBuffer);
+    TicoVulkan::UnregisterImage(m_sourceId);
+    m_sourceId=ImTextureID_Invalid;
     TicoVulkan::DeferDestroyImage(m_source);
     for (Image &h : m_history)
         TicoVulkan::DeferDestroyImage(h);
@@ -842,6 +844,8 @@ bool TicoShaderChain::UploadSource(VkCommandBuffer cmd)
 
     if (m_source.width != m_frameWidth || m_source.height != m_frameHeight || m_sourceFormat != m_frameFormat)
     {
+        TicoVulkan::UnregisterImage(m_sourceId);
+        m_sourceId=ImTextureID_Invalid;
         TicoVulkan::DeferDestroyImage(m_source);
         for (Image &h : m_history)
             TicoVulkan::DeferDestroyImage(h);
@@ -978,11 +982,17 @@ TexRef FromPassSettings(const Image *img, const TicoSlang::Pass &settings, bool 
 ImTextureID TicoShaderChain::Process(VkCommandBuffer cmd, uint32_t viewportWidth, uint32_t viewportHeight,
                                      float coreAspect, double coreFps)
 {
-    if (!m_runtime || !cmd || viewportWidth == 0 || viewportHeight == 0)
+    if (!cmd || viewportWidth == 0 || viewportHeight == 0)
         return ImTextureID_Invalid;
     if (!UploadSource(cmd))
         return ImTextureID_Invalid;
 
+    const auto unfiltered=[&]{
+        if(m_sourceId==ImTextureID_Invalid&&m_source.view)
+            m_sourceId=TicoVulkan::RegisterImage(m_source.view);
+        return m_sourceId;
+    };
+    if(!m_runtime||m_runtime->passes.empty())return unfiltered();
     Runtime &rt = *m_runtime;
     VkDevice dev = TicoVulkan::Ctx().device;
     const uint32_t slot = TicoVulkan::FrameIndex();
@@ -1032,16 +1042,16 @@ ImTextureID TicoShaderChain::Process(VkCommandBuffer cmd, uint32_t viewportWidth
                                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                          levels))
-                return ImTextureID_Invalid;
+                return unfiltered();
             VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vci.image = t->img.image;
             vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
             vci.format = p.format;
             vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            if(vkCreateImageView(dev,&vci,nullptr,&t->rtView)!=VK_SUCCESS){DestroyTarget(*t);return ImTextureID_Invalid;}
+            if(vkCreateImageView(dev,&vci,nullptr,&t->rtView)!=VK_SUCCESS){DestroyTarget(*t);return unfiltered();}
             if(last){
                 vci.components.a=VK_COMPONENT_SWIZZLE_ONE;
-                if(vkCreateImageView(dev,&vci,nullptr,&t->displayView)!=VK_SUCCESS){DestroyTarget(*t);return ImTextureID_Invalid;}
+                if(vkCreateImageView(dev,&vci,nullptr,&t->displayView)!=VK_SUCCESS){DestroyTarget(*t);return unfiltered();}
             }
             VkFramebufferCreateInfo fci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
             fci.renderPass = p.renderPass;
@@ -1050,7 +1060,10 @@ ImTextureID TicoShaderChain::Process(VkCommandBuffer cmd, uint32_t viewportWidth
             fci.width = w;
             fci.height = h;
             fci.layers = 1;
-            vkCreateFramebuffer(dev, &fci, nullptr, &t->fb);
+            if(vkCreateFramebuffer(dev,&fci,nullptr,&t->fb)!=VK_SUCCESS){
+                DestroyTarget(*t);
+                return unfiltered();
+            }
             ClearToReadable(cmd, t->img);
         }
     }
@@ -1255,7 +1268,7 @@ ImTextureID TicoShaderChain::Process(VkCommandBuffer cmd, uint32_t viewportWidth
     if (final.imguiId == ImTextureID_Invalid)
         final.imguiId = TicoVulkan::RegisterImage(final.displayView);
     m_outputId = final.imguiId;
-    return m_outputId;
+    return m_outputId==ImTextureID_Invalid?unfiltered():m_outputId;
 }
 
 bool TicoShaderChain::SaveOutputPNG(const std::string &path)

@@ -6,7 +6,9 @@
 
 #include <SDL.h>
 #include <SDL_mixer.h>
+#include <algorithm>
 #include <atomic>
+#include <numeric>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -112,11 +114,10 @@ class TicoAudio
 public:
     static constexpr int SAMPLE_RATE = 48000;
     static constexpr int CHANNELS = 2;
-    static constexpr size_t BUFFER_SIZE = SAMPLE_RATE * 6;
-    
-    // Strict 50ms latency target to prevent cumulative audio delay
-    static constexpr size_t MAX_BUFFERED_SAMPLES = (SAMPLE_RATE * 50 / 1000) * CHANNELS; // 50ms (4410 samples)
-    static constexpr size_t SDL_QUEUE_MAX_BYTES = MAX_BUFFERED_SAMPLES * sizeof(int16_t);
+    // Allow a pair of core batches to arrive between mixer callbacks without
+    // clipping either one. Startup only waits for the first read plus one frame.
+    static constexpr size_t MAX_BUFFERED_SAMPLES = (SAMPLE_RATE * 80 / 1000) * CHANNELS;
+    static constexpr size_t BUFFER_SIZE = MAX_BUFFERED_SAMPLES + CHANNELS;
 
     TicoAudio() : m_buffer(BUFFER_SIZE), m_resampler(nullptr), m_deviceId(0),
                   m_initialized(false), m_paused(false), m_fastForward(false), m_coreSampleRate(SAMPLE_RATE) {
@@ -181,6 +182,10 @@ public:
             m_resampler = nullptr;
         }
 
+        m_coreSampleRate = SAMPLE_RATE;
+        m_eventAudio=false;
+        m_priming = true;
+        m_buffer.Clear();
         m_initialized = false;
         LOG_AUDIO("Shutdown complete");
     }
@@ -192,11 +197,12 @@ public:
             sampleRate = SAMPLE_RATE;
 
         int coreSR = static_cast<int>(sampleRate);
-        if (coreSR == m_coreSampleRate && m_resampler != nullptr)
+        if (coreSR == m_coreSampleRate)
         {
             return;
         }
 
+        Flush();
         m_coreSampleRate = coreSR;
 
         if (m_resampler)
@@ -207,12 +213,20 @@ public:
 
         if (coreSR != SAMPLE_RATE)
         {
+            // SDL2 rounds down fractional output frames per conversion. Group
+            // mGBA's variable batches into whole input/output periods (~16 ms).
+            const int period = coreSR / std::gcd(coreSR, SAMPLE_RATE);
+            const int target = std::max(1, coreSR / 60);
+            const int frames = period <= target ? target - target % period : target;
+            m_inputBlock.resize(frames * CHANNELS);
             m_resampler = SDL_NewAudioStream(
-                AUDIO_S16, CHANNELS, coreSR,
-                AUDIO_S16, CHANNELS, SAMPLE_RATE);
+                AUDIO_S16SYS, CHANNELS, coreSR,
+                AUDIO_S16SYS, CHANNELS, SAMPLE_RATE);
             if (m_resampler)
             {
                 LOG_AUDIO("Resampler created: %d -> %d Hz", coreSR, SAMPLE_RATE);
+            } else {
+                LOG_ERROR("AUDIO", "Cannot create resampler: %s", SDL_GetError());
             }
         }
     }
@@ -220,78 +234,50 @@ public:
     /// Push a single audio sample (left, right)
     void PushSample(int16_t left, int16_t right)
     {
-        if (!m_initialized)
-            return;
-
-        if (m_fastForward)
-            return; // Drop audio completely during fast forward to prevent desync/memory bleed
-
-        // Non-blocking: never stall the emulation thread on audio. If the buffer
-        // is full (latency cap reached) drop the sample — vsync paces the frame,
-        // not audio back-pressure.
-        if (TicoConfig::USE_SDLQUEUEAUDIO)
-        {
-            if (SDL_GetQueuedAudioSize(m_deviceId) >= SDL_QUEUE_MAX_BYTES)
-                return;
-
-            int16_t samples[2] = {left, right};
-            SDL_QueueAudio(m_deviceId, samples, sizeof(samples));
-        }
-        else
-        {
-            if (m_buffer.Available() >= MAX_BUFFERED_SAMPLES)
-                return;
-
-            int16_t samples[2] = {left, right};
-            m_buffer.Write(samples, 2);
-        }
+        const int16_t samples[CHANNELS] = {left, right};
+        PushSamples(samples, 1);
     }
 
-    /// Push a batch of audio samples
     size_t PushSamples(const int16_t *data, size_t frames)
     {
-        if (!m_initialized || !data || frames == 0)
-            return 0;
+        if (!m_initialized || !data || !frames) return 0;
+        if (m_fastForward && !m_eventAudio) return frames;
 
-        if (m_fastForward)
+        if (m_coreSampleRate == SAMPLE_RATE) {
+            WriteOutput(data, frames);
             return frames;
-
-        size_t samplesNeeded = frames * CHANNELS;
-
-        // Non-blocking: drop the batch if the buffer is at the latency cap rather
-        // than stalling the emulation thread. The ring buffer's Write() also
-        // self-limits to free space, so partial writes degrade gracefully.
-        if (TicoConfig::USE_SDLQUEUEAUDIO)
-        {
-            if (SDL_GetQueuedAudioSize(m_deviceId) >= SDL_QUEUE_MAX_BYTES)
-                return frames;
-
-            SDL_QueueAudio(m_deviceId, data, samplesNeeded * sizeof(int16_t));
         }
-        else
-        {
-            if (m_buffer.Available() >= MAX_BUFFERED_SAMPLES)
-                return frames;
-
-            m_buffer.Write(data, samplesNeeded);
+        // The producer owns the converter. Both SDL playback paths buffer
+        // stereo frames at the device rate, regardless of the core clock.
+        if (!m_resampler) return 0;
+        size_t consumed = 0;
+        while (consumed < frames) {
+            const size_t count = std::min(frames - consumed, m_inputBlock.size() / CHANNELS - m_pendingFrames);
+            std::copy_n(data + consumed * CHANNELS, count * CHANNELS, m_inputBlock.data() + m_pendingFrames * CHANNELS);
+            consumed += count;
+            m_pendingFrames += count;
+            if (m_pendingFrames * CHANNELS == m_inputBlock.size()) {
+                m_pendingFrames = 0;
+                if (!ConvertBlock()) return 0;
+            }
         }
-        return frames;
+        return consumed;
     }
 
     /// Flush/clear the audio buffer
     void Flush()
     {
-        if (TicoConfig::USE_SDLQUEUEAUDIO)
-        {
+        m_pendingFrames = 0;
+        if (!m_initialized) return;
+        if (m_resampler) SDL_AudioStreamClear(m_resampler);
+        if (TicoConfig::USE_SDLQUEUEAUDIO) {
             SDL_ClearQueuedAudio(m_deviceId);
-        }
-        else
-        {
+        } else {
+            // Unhooking takes the mixer device lock and waits for any active read.
+            Mix_HookMusic(nullptr, nullptr);
             m_buffer.Clear();
-            if (m_resampler)
-            {
-                SDL_AudioStreamClear(m_resampler);
-            }
+            m_priming = true;
+            Mix_HookMusic(AudioCallback, this);
         }
         LOG_AUDIO("Buffer flushed");
     }
@@ -301,11 +287,42 @@ public:
     bool IsPaused() const { return m_paused; }
 
     /// Enable/disable fast forward
-    void SetFastForward(bool ff) { m_fastForward = ff; }
+    void SetFastForward(bool ff) {
+        if(!ff&&m_eventAudio){m_eventAudio=false;Flush();}
+        m_fastForward=ff;
+    }
+    void SetEventAudio(bool supported,bool changed,double sampleRate){
+        if(m_eventAudio!=supported||changed)Flush();
+        m_eventAudio=supported;
+        SetCoreSampleRate(sampleRate);
+    }
     bool IsFastForwarding() const { return m_fastForward; }
 
 private:
-    /// @brief SDL_mixer pull callback — reads from ring buffer with optional resampling
+    bool ConvertBlock()
+    {
+        if (SDL_AudioStreamPut(m_resampler, m_inputBlock.data(), m_inputBlock.size() * sizeof(int16_t)) < 0) return false;
+        int16_t output[1024 * CHANNELS];
+        int bytes;
+        while ((bytes = SDL_AudioStreamGet(m_resampler, output, sizeof(output))) > 0)
+            WriteOutput(output, bytes / (CHANNELS * sizeof(int16_t)));
+        return bytes == 0;
+    }
+
+    void WriteOutput(const int16_t* data, size_t frames)
+    {
+        constexpr size_t frameBytes = CHANNELS * sizeof(int16_t);
+        constexpr size_t maxFrames = MAX_BUFFERED_SAMPLES / CHANNELS;
+        const size_t buffered = TicoConfig::USE_SDLQUEUEAUDIO
+            ? SDL_GetQueuedAudioSize(m_deviceId) / frameBytes : m_buffer.Available() / CHANNELS;
+        if (buffered >= maxFrames) return;
+        const size_t count = std::min(frames, maxFrames - buffered);
+        if (TicoConfig::USE_SDLQUEUEAUDIO)
+            SDL_QueueAudio(m_deviceId, data, count * frameBytes);
+        else
+            m_buffer.Write(data, count * CHANNELS);
+    }
+
     static void AudioCallback(void *userdata, uint8_t *stream, int len)
     {
         TicoAudio *self = static_cast<TicoAudio *>(userdata);
@@ -329,40 +346,14 @@ private:
 
         memset(stream, 0, len);
 
-        size_t bytesRead = 0;
         const size_t requestedSamples = static_cast<size_t>(len) / sizeof(int16_t);
-
-        if (self->m_resampler)
-        {
-            int availableBytes = SDL_AudioStreamAvailable(self->m_resampler);
-
-            while (availableBytes < len)
-            {
-                int16_t tempBuf[4096];
-                size_t bufferedSamples = self->m_buffer.Available();
-                size_t toRead = std::min(bufferedSamples, sizeof(tempBuf) / sizeof(tempBuf[0]));
-                if (toRead == 0)
-                    break;
-
-                size_t read = self->m_buffer.Read(tempBuf, toRead);
-                if (read == 0)
-                    break;
-
-                SDL_AudioStreamPut(self->m_resampler, tempBuf, read * sizeof(int16_t));
-                availableBytes = SDL_AudioStreamAvailable(self->m_resampler);
-            }
-
-            int resampled = SDL_AudioStreamGet(self->m_resampler, stream, len);
-            if (resampled > 0)
-                bytesRead = static_cast<size_t>(resampled);
+        if (self->m_priming) {
+            // Leave one emulated frame of headroom after the first device read.
+            const size_t startSamples = std::min(MAX_BUFFERED_SAMPLES, requestedSamples + SAMPLE_RATE / 60 * CHANNELS);
+            if (self->m_buffer.Available() < startSamples) return;
+            self->m_priming = false;
         }
-        else
-        {
-            size_t bufferedSamples = self->m_buffer.Available();
-            size_t toRead = std::min(bufferedSamples, requestedSamples);
-            size_t read = self->m_buffer.Read(reinterpret_cast<int16_t *>(stream), toRead);
-            bytesRead = read * sizeof(int16_t);
-        }
+        const size_t bytesRead = self->m_buffer.Read(reinterpret_cast<int16_t*>(stream), requestedSamples) * sizeof(int16_t);
 
         if (bytesRead < static_cast<size_t>(len) && !self->m_paused)
         {
@@ -380,11 +371,15 @@ private:
     }
 
     TicoRingBuffer<int16_t> m_buffer;
+    std::vector<int16_t> m_inputBlock;
+    size_t m_pendingFrames = 0;
     SDL_AudioStream *m_resampler;
     SDL_AudioDeviceID m_deviceId;
+    bool m_priming = true;
     bool m_initialized;
-    bool m_paused;
+    std::atomic_bool m_paused;
     bool m_fastForward;
+    bool m_eventAudio=false;
     int m_coreSampleRate;
     std::atomic<uint32_t> m_underrunCount{0};
 

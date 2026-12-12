@@ -1,6 +1,7 @@
 /// @file TicoCore.h
 /// @brief Simplified libretro frontend for mgba with tico overlay
 #pragma once
+#include "TicoMusicEvent.h"
 
 #ifdef WOPLAY_SATURN
 inline constexpr unsigned TicoInputPorts = 12;
@@ -90,6 +91,10 @@ public:
 
     /// @brief Run a single frame
     void RunFrame();
+    TicoMusicEvent::Result MusicEvent(bool enabled){
+        if(!enabled){m_musicEvent={};return {};}
+        return m_musicEvent.poll(m_memoryMaps);
+    }
 
     /// @brief Reset the game
     void Reset();
@@ -385,6 +390,7 @@ public:
     void StopRAWorker();
     static void RAWorkerEntry(void* arg);
 
+    TicoMusicEvent m_musicEvent;
     std::vector<TicoMemoryMap> m_memoryMaps;
     uint32_t m_consoleId = 5; // RetroAchievements console of the loaded game
 };

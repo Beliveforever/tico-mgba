@@ -87,6 +87,7 @@
     "settings_mgba_display_size": "Taille",
     "settings_mgba_fast_forward_hotkey": "Bouton d'avance rapide",
     "settings_mgba_fast_forward_mode": "Mode d'avance rapide",
+    "settings_mgba_fast_forward_music": "Fast-forward music sync (experimental)",
     "settings_mgba_fast_forward_speed": "Vitesse d'avance rapide",
     "settings_mgba_filter_level": "Niveau de Filtre",
     "settings_mgba_force_gb_player": "Forcer GB Player",

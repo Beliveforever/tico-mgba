@@ -86,6 +86,7 @@
     "settings_mgba_display_size": "Размер",
     "settings_mgba_fast_forward_hotkey": "Кнопка перемотки",
     "settings_mgba_fast_forward_mode": "Режим перемотки",
+    "settings_mgba_fast_forward_music": "Fast-forward music sync (experimental)",
     "settings_mgba_fast_forward_speed": "Скорость перемотки",
     "settings_mgba_filter_level": "Уровень аудиофильтра",
     "settings_mgba_force_gb_player": "Отдача Game Boy Player",
