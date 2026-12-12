@@ -1,3 +1,4 @@
+#include "core_identity.hpp"
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -11,6 +12,9 @@
 #include <unistd.h>
 #include <cerrno>
 #endif
+#ifdef WOPLAY_SHARED_NETPLAY
+#include <sodium/crypto_hash_sha256.h>
+#endif
 #include "link_room.hpp"
 #include <algorithm>
 #include <chrono>
@@ -18,6 +22,17 @@
 #include <stdexcept>
 
 namespace linkplay {
+#ifdef WOPLAY_SHARED_NETPLAY
+std::string romDigest(const Bytes& bytes){
+    std::array<unsigned char,crypto_hash_sha256_BYTES> digest{};
+    if(crypto_hash_sha256(digest.data(),bytes.data(),bytes.size())!=0)
+        throw std::runtime_error("无法计算游戏校验值");
+    constexpr char hex[]="0123456789abcdef";
+    std::string result;
+    for(auto byte:digest){result+=hex[byte>>4];result+=hex[byte&15];}
+    return result;
+}
+#endif
 namespace {
 #ifdef _WIN32
 using Socket=SOCKET;
@@ -39,6 +54,7 @@ constexpr size_t maxPacket=1024*1024;
 struct Peer{
     Socket fd=invalid;
     bool connecting=false;
+    bool closing=false;
     std::chrono::steady_clock::time_point since;
     Bytes in,out;
 };
@@ -52,6 +68,7 @@ void setup(Socket fd){
 }
 }
 struct Room::State{
+    std::string discoveryTag;
     Socket listener=invalid;
     std::array<Peer,4> peers;
     Socket discovery=invalid;
@@ -72,7 +89,9 @@ struct Room::State{
 #endif
     }
 };
-Room::Room():state_(new State){}
+Room::Room(std::string discoveryProtocol):state_(new State){
+    state_->discoveryTag=std::move(discoveryProtocol);
+}
 Room::~Room()=default;
 void Room::host(){
     Socket fd=state_->listener=socket(AF_INET,SOCK_STREAM,0);
@@ -82,7 +101,6 @@ void Room::host(){
 }
 // Each scan asks using an ephemeral UDP port. TCP remains the authority for admission.
 namespace {
-constexpr char discoveryTag[]="WoPlay/mGBA/1 ";
 Socket discoverySocket(bool server){
     auto fd=socket(AF_INET,SOCK_DGRAM,0);
     if(fd==invalid)return invalid;
@@ -102,8 +120,8 @@ void Room::advertise(const std::string& metadata){
         int n=recvfrom(s.discovery,buffer,sizeof(buffer),0,reinterpret_cast<sockaddr*>(&peer),&len);
         if(n<=0)break;
         std::string query(buffer,n);
-        if(query.rfind(discoveryTag,0)!=0||query.size()<=sizeof(discoveryTag)-1||
-           query.find_first_not_of("0123456789",sizeof(discoveryTag)-1)!=std::string::npos)continue;
+        if(query.rfind(s.discoveryTag,0)!=0||query.size()<=s.discoveryTag.size()||
+           query.find_first_not_of("0123456789",s.discoveryTag.size())!=std::string::npos)continue;
         const auto reply=query+" "+metadata;
         sendto(s.discovery,reply.data(),int(reply.size()),0,reinterpret_cast<sockaddr*>(&peer),len);
     }
@@ -120,13 +138,13 @@ std::vector<NearbyRoom> Room::discover(bool refresh){
         else s.rooms.erase(std::remove_if(s.rooms.begin(),s.rooms.end(),[&](const auto& r){return std::find(s.heard.begin(),s.heard.end(),r.address)==s.heard.end();}),s.rooms.end());
         s.heard.clear();
         s.queried=now;++s.generation;
-        auto query=std::string(discoveryTag)+std::to_string(s.generation);
+        auto query=s.discoveryTag+std::to_string(s.generation);
         for(auto target:{uint32_t(INADDR_BROADCAST),uint32_t(INADDR_LOOPBACK)}){
             sockaddr_in dst{};dst.sin_family=AF_INET;dst.sin_port=htons(port);dst.sin_addr.s_addr=htonl(target);
             sendto(s.discovery,query.data(),int(query.size()),0,reinterpret_cast<sockaddr*>(&dst),sizeof(dst));
         }
     }
-    const auto prefix=std::string(discoveryTag)+std::to_string(s.generation)+" ";
+    const auto prefix=s.discoveryTag+std::to_string(s.generation)+" ";
     for(int i=0;i<32;++i){
         char buffer[1400];sockaddr_in peer{};SockLen len=sizeof(peer);
         int n=recvfrom(s.discovery,buffer,sizeof(buffer),0,reinterpret_cast<sockaddr*>(&peer),&len);
@@ -180,9 +198,10 @@ void Room::join(const std::string& address){
 }
 bool Room::connected(int id)const{return id>=0&&id<4&&state_->peers[id].fd!=invalid&&!state_->peers[id].connecting;}
 void Room::disconnect(int id){auto& p=state_->peers.at(id);closeSocket(p.fd);p=Peer{};}
+void Room::finishSending(int id){state_->peers.at(id).closing=true;}
 bool Room::send(int id,Packet type,const Bytes& data){
     auto& p=state_->peers.at(id);
-    if(p.fd==invalid||data.size()+1>maxPacket)return false;
+    if(p.fd==invalid||p.closing||data.size()+1>maxPacket)return false;
     if(type==Packet::Frame&&!p.out.empty())return false;
     if(p.out.size()>2*maxPacket)return false;
     uint32_t n=htonl(static_cast<uint32_t>(data.size()+1));
@@ -221,6 +240,10 @@ void Room::poll(const std::function<void(Message)>& receive){
             if(sent>0)p.out.erase(p.out.begin(),p.out.begin()+sent);
             else if(!sent||!pending()){lost();continue;}
         }
+        if(p.closing){
+            if(p.out.empty())disconnect(i);
+            continue;
+        }
         uint8_t buffer[32768];
         for(int chunk=0;chunk<32;++chunk){
             int n=recv(p.fd,reinterpret_cast<char*>(buffer),sizeof(buffer),0);
@@ -233,9 +256,9 @@ void Room::poll(const std::function<void(Message)>& receive){
                 Message m{i,static_cast<Packet>(p.in[4]),Bytes(p.in.begin()+5,p.in.begin()+4+len)};
                 p.in.erase(p.in.begin(),p.in.begin()+4+len);
                 receive(std::move(m));
-                if(p.fd==invalid)break;
+                if(p.fd==invalid||p.closing)break;
             }
-            if(p.fd==invalid)break;
+            if(p.fd==invalid||p.closing)break;
         }
     }
 }

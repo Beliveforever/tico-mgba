@@ -1,11 +1,12 @@
 #include "core_identity.hpp"
 #include "session_host.hpp"
-#include "overlay_config.hpp"
 #include "session_data.hpp"
 #include "woplay/emulation/display_config.hpp"
 #include "woplay/emulation/game_storage.hpp"
 #include "woplay/emulation/local_profiles.hpp"
 #include "woplay/emulation/core_logging.hpp"
+#include "woplay/emulation/user_storage.hpp"
+#include "woplay/emulation/switch_return_heap.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -54,12 +55,6 @@ void reload() {
     displayConfig = emulation::resolveDisplay(core,uuid);
     shaderPath = emulation::displayAssetPath(core,root,"shaders",displayConfig.values.at("shaderPreset")).generic_u8string();
     overlayFile = emulation::displayAssetPath(core,root,"overlays",displayConfig.values.at("overlay")).generic_u8string();
-    if (displayConfig.values.value("overlayEnabled",false) && !overlayFile.empty()) {
-        const auto cfg=overlay_config::read(fs::u8path(overlayFile));
-        if (cfg.is_object() && displayConfig.values.value("adjustedOverlay",std::string{})!=displayConfig.values.value("overlay",std::string{}))
-            for(auto key:{"mode","scale","offsetX","offsetY","integer","customFrame"})
-                if(cfg.contains(key)) displayConfig.values[key]=cfg[key];
-    }
     ++displayRevision;
 }
 
@@ -106,7 +101,9 @@ fs::path importedBatteryFile(const fs::path& directory,const char* extension) {
 }
 
 bool present(const fs::path& path) {
-    return emulation::insideDirectory(path, profileDirectory) && fs::is_regular_file(fs::symlink_status(path));
+    return (emulation::insideDirectory(path, profileDirectory) ||
+           (!storage.savepath.empty()&&emulation::insideDirectory(path,storage.savepath)) ||
+           (!storage.stateWritePath.empty()&&emulation::insideDirectory(path,storage.stateWritePath))) && fs::is_regular_file(fs::symlink_status(path));
 }
 
 void flushStats() {
@@ -128,7 +125,7 @@ std::string seatSavePath(const std::string& id){
     fs::create_directories(folder);
     if(paths.importedSavePath)return importedBatteryFile(folder,".srm").generic_u8string();
     auto path=folder/"save.srm";
-    if(!emulation::insideDirectory(path,emulation::profileDirectory(root,id)))throw std::runtime_error("无效的机位存档路径");
+    if(!emulation::insideDirectory(path,folder))throw std::runtime_error("无效的机位存档路径");
     return path.generic_u8string();
 }
 std::string rom() { return romPath; }
@@ -180,7 +177,11 @@ bool initialize(int argc, char**) {
     if (where == request.end() || !where->is_object() || where->value("core", "") != WOPLAY_CORE_ID)
         return false;
     launch = std::move(current);
+    launch->moduleLease = emulation::lockModule(root, WOPLAY_CORE_ID, false);
     const auto& saved = launch->request;
+#ifdef __SWITCH__
+    emulation::reserveSwitchReturnImage(saved.at("returnProgram").get<std::string>());
+#endif
     const auto& host = saved.at("host");
     if (host.at("version") != 1) throw std::runtime_error("Unsupported WoPlay core session");
     system = saved.at("platform");
@@ -247,6 +248,8 @@ bool initialize(int argc, char**) {
 
 std::string directory(const char* name) {
     const std::string_view kind(name);
+    if (kind == "bios") return emulation::biosDirectory(root,WOPLAY_CORE_ID).generic_u8string()+"/";
+    if (kind == "cheats") return emulation::cheatDirectory(root,system).generic_u8string();
     if (kind == "save") return storage.savepath.generic_u8string() + "/";
     if (kind == "state") return storage.stateWritePath.generic_u8string() + "/";
     if (kind == "cache") return (dataRoot / "cache").generic_u8string();
@@ -268,7 +271,7 @@ std::string directory(const char* name) {
 
 std::string screenshotDirectory() {
     const auto path=storage.savepath/"screenshots";
-    if(!launchingGame()||!emulation::insideDirectory(path,storage.importedSavePath?storage.savepath:profileDirectory))
+    if(!launchingGame()||!emulation::insideDirectory(path,storage.savepath))
         throw std::runtime_error("Invalid WoPlay screenshot path");
     return path.generic_u8string();
 }
@@ -276,7 +279,7 @@ std::string screenshotDirectory() {
 std::string batteryFile(const char* extension, bool loading) {
     if(storage.importedSavePath)return importedBatteryFile(storage.savepath,extension).generic_u8string();
     const auto file = storage.savepath / (std::string("save") + extension);
-    if (!emulation::insideDirectory(file, profileDirectory))
+    if (!emulation::insideDirectory(file, storage.savepath))
         throw std::runtime_error("Invalid WoPlay save path");
     if (!loading || present(file)) return file.generic_u8string();
     auto named = storage.savepath / fs::u8path(romPath).stem();
@@ -301,7 +304,7 @@ namespace {
 fs::path legacyState(int index) {
     const auto filename = "slot-" + std::to_string(index + 1) + ".state";
     const auto file = storage.stateWritePath / filename;
-    if (!emulation::insideDirectory(file, profileDirectory))
+    if (!emulation::insideDirectory(file, storage.stateWritePath))
         throw std::runtime_error("Invalid WoPlay state path");
     if (present(file)) return file;
     const auto oldSuffix = ".state" + std::to_string(index);
@@ -340,7 +343,7 @@ std::uint64_t sessionSeconds() { return static_cast<std::uint64_t>(sessionElapse
 
 std::string cheatsFile(const char* extension) {
     if (std::string_view(extension) == ".cheats") {
-        const auto base=root/"library/cheats"/system;
+        const auto base=emulation::cheatDirectory(root,system);
         const auto setting=gameOverrides.find("cheatFile");
         const auto value=setting!=gameOverrides.end()&&setting->is_string()?setting->get<std::string>():std::string{};
         if(!value.empty()){
@@ -360,7 +363,7 @@ std::string cheatSwitchFile() {
 
 std::string chooseCheatFile(const std::string& source) {
     if(!launchingGame())throw std::runtime_error("No active game");
-    const auto base=root/"library/cheats"/system;
+    const auto base=emulation::cheatDirectory(root,system);
     const auto directory=base/uuid;
     const auto input=fs::u8path(source);
     auto name=input.empty()?fs::u8path(romPath).stem().generic_u8string()+".cht":input.filename().generic_u8string();
@@ -474,18 +477,19 @@ void changeDisplay(const std::string& key, const Json& value) {
     if (!value.is_null() && (key == "overlay" || key == "shaderPreset"))
         stored = emulation::displayAssetReference(core,root,key == "overlay" ? "overlays" : "shaders",
                                                    fs::u8path(value.get<std::string>()));
-    Json changes={{key,stored}};
-    const auto overlay=displayConfig.values.value("overlay",std::string{});
-    if(displayConfig.values.value("overlayEnabled",false) && !overlayFile.empty() &&
-       displayConfig.values.value("adjustedOverlay",std::string{})!=overlay &&
-       (key=="mode" || key=="customFrame" || key=="scale" || key=="offsetX" || key=="offsetY" || key=="integer")){
-        for(auto field:{"mode","customFrame","scale","offsetX","offsetY","integer"})
-            if(key!=field)changes[field]=displayConfig.values.at(field);
-        changes["adjustedOverlay"]=overlay;
-    }
-    if(!stored.is_null())emulation::editDisplayValues(core,launchingGame()?uuid:std::string{},changes);
+    if (!stored.is_null()) emulation::editDisplayValues(core,launchingGame()?uuid:std::string{},{{key,stored}});
     else if(launchingGame())emulation::editGameDisplayValue(core,uuid,key,nullptr);
     else emulation::saveDisplayValue(core,{},key,nullptr);
+    reload();
+}
+
+void setDisplaySyncExcluded(bool excluded) {
+    emulation::setDisplaySyncExcluded(core,uuid,excluded);
+    reload();
+}
+
+void applyDisplayEffects(emulation::DisplayEffectsScope scope) {
+    emulation::applyDisplayEffects(core,displayConfig.values,scope);
     reload();
 }
 
@@ -531,8 +535,12 @@ void changeShaderParameter(const std::string& id, const Json& value) {
 }
 void resetShaderParameters() { emulation::resetDisplayShaderParameters(core,uuid,shaderPreferenceKey()); reload(); }
 void chooseDisplayPreset(const std::string& id) {
-    if (launchingGame()) emulation::chooseGameDisplayPreset(core,uuid,id);
-    else emulation::selectDisplayPreset(core,{},id);
+    if (launchingGame() && id.empty()) emulation::saveDisplayScope(core,uuid,false);
+    else emulation::selectDisplayPreset(core,uuid,id);
+    reload();
+}
+void saveCurrentDisplayPreset(const std::string& name) {
+    emulation::saveDisplayPreset(core,uuid,name);
     reload();
 }
 std::string shaderPreferenceKey() { return previewPath.empty()?displayConfig.values.value("shaderPreset",std::string{}):"@preview"; }
@@ -607,8 +615,9 @@ void finish(const std::string& error) {
 #ifdef __SWITCH__
     const auto program = launch->request.value("returnProgram", std::string{});
     if (launch->request.value("return", false) && !program.empty()) {
-        const auto args = "\"" + program + "\"";
-        envSetNextLoad(program.c_str(), args.c_str());
+        const auto args = emulation::switchReturnArguments(*launch,program);
+        const Result rc=envSetNextLoad(program.c_str(),args.c_str());
+        if(R_FAILED(rc)) std::fprintf(stderr,"WoPlay return scheduling failed: 0x%x\n",unsigned(rc));
     }
 #endif
 }

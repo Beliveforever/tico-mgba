@@ -95,6 +95,11 @@ public:
         if(!enabled){m_musicEvent={};return {};}
         return m_musicEvent.poll(m_memoryMaps);
     }
+    std::vector<uint8_t> CaptureNetplayState() const;
+    bool RestoreNetplayState(const std::vector<uint8_t>& state);
+    bool CanStartNetplay() const;
+    void RunNetplayFrame(uint16_t first, uint16_t second);
+    void SetNetplayGuest(bool enabled) { m_netplayGuest=enabled; }
 
     /// @brief Reset the game
     void Reset();
@@ -315,6 +320,7 @@ private:
     AudioSampleBatchCallback_t m_audioSampleBatchCallback = nullptr;
     AudioFlushCallback_t m_audioFlushCallback = nullptr;
 
+    bool m_netplayGuest=false;
     bool m_inputState[TicoInputPorts][16] = {};
     int16_t m_analogState[TicoInputPorts][2][2] = {};
 #ifdef WOPLAY_SNES9X

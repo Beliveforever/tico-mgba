@@ -111,7 +111,7 @@
     "settings_mgba_filter_level": "滤镜级别",
     "settings_mgba_force_gb_player": "强制 GB Player",
     "settings_mgba_fps_counter": "帧率计数器",
-    "settings_mgba_frameskip_interval": "",
+    "settings_mgba_frameskip_interval": "跳帧间隔",
     "settings_mgba_frameskip_threshold": "跳帧阈值(%)",
     "settings_mgba_game_boy_model": "Game Boy 型号",
     "settings_mgba_idle_optimization": "空闲优化",

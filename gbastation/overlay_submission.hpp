@@ -1,5 +1,7 @@
 #pragma once
-#include "overlay_config.hpp"
+#include "woplay/emulation/session.hpp"
+#include <cstring>
+#include <fstream>
 #include <curl/curl.h>
 #include "resource_service.hpp"
 #include "TicoSafeFile.h"
@@ -8,14 +10,16 @@
 #include <windows.h>
 #include <wincrypt.h>
 #endif
-namespace overlay_config {
+namespace overlay_submission {
+using gbastation::emulation::Json;
+namespace fs = std::filesystem;
 inline std::string fileBytes(const fs::path& path){
     if(fs::file_size(path)>64*1024*1024)throw std::runtime_error("图片超出 64 MB");
     std::ifstream f(path,std::ios::binary);
     if(!f)throw std::runtime_error("无法打开遮罩图片");
     return std::string(std::istreambuf_iterator<char>(f),{});
 }
-inline void submit(const fs::path& accountFile,const fs::path& image,const Json& cfg,const std::string& id,const std::string& system){
+inline void submit(const fs::path& accountFile,const fs::path& image,const std::string& id,const std::string& system){
     const std::string origin=gbastation::frontend::resourceServiceEndpoint;
     const auto account=gbastation::emulation::readJson(accountFile);
     if(account.value("origin",std::string{})!=origin)throw std::runtime_error("请先在前端登录资源站账号");
@@ -57,7 +61,7 @@ inline void submit(const fs::path& accountFile,const fs::path& image,const Json&
         if(http<200||http>=300||!result.is_object())throw std::runtime_error(result.is_object()?result.value("error",std::string("投稿失败")):"投稿失败");
         return result;
     };
-    auto uploaded=post("submission-upload",embed(fileBytes(image),cfg),"Content-Type: application/octet-stream");
+    auto uploaded=post("submission-upload",fileBytes(image),"Content-Type: application/octet-stream");
     auto name=image.filename().u8string();
     Json data={{"resource",id},{"title",image.stem().u8string()},{"version","0.0.1"},{"host","all"},{"kind","overlay"},
         {"mode","file"},{"filename",name},{"systems",Json::array({system})},{"destination","overlays/community/"+system+"/"+id+"/"+name},

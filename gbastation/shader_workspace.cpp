@@ -1,6 +1,7 @@
 #include "shader_workspace.hpp"
 #include "menu_page_layout.hpp"
 #include "woplay/menus/file_picker.hpp"
+#include "woplay/ui_components/design_system.hpp"
 #include "session_data.hpp"
 #include "TicoSlang.h"
 #include "core_identity.hpp"
@@ -37,7 +38,7 @@ struct Editor {
     Stack stack;
     TicoSlang::Preset preset;
     Json values=Json::object();
-    int layer=0;
+    std::vector<std::vector<size_t>> layerParameters;
     std::string focusedParameter;
     bool restoreFocus=true;
 };
@@ -216,7 +217,17 @@ void openPage(Page p){
 void edit(const fs::path& file){
     Editor e;e.file=file;e.stack=readStack(file);e.preset=load(file);
     auto stored=overrides(file);
-    for(const auto& param:e.preset.parameters)e.values[param.id]=stored.value(param.id,param.value);
+    e.layerParameters.resize(e.stack.labels.size());
+    std::map<std::string,size_t> owners;
+    for(const auto& pass:e.preset.passes){
+        const size_t group=pass.layer && pass.layer<=e.layerParameters.size()?pass.layer-1:0;
+        for(const auto& param:pass.source.parameters)owners.emplace(param.id,group);
+    }
+    for(size_t i=0;i<e.preset.parameters.size();++i){
+        const auto& param=e.preset.parameters[i];
+        e.values[param.id]=stored.value(param.id,param.value);
+        e.layerParameters[owners.at(param.id)].push_back(i);
+    }
     ws.editor=std::move(e);openPage(Page::Parameters);
     woplay_host::previewShader(file.generic_u8string(),ws.editor.values);
 }
@@ -273,13 +284,23 @@ void section(const Board& b,float y,const std::string& title,const std::string& 
 }
 void top(const Board& b,Mode m){
     b.label(6,0,25,"游戏画面效果");
-    b.label(b.width-154,7,16,std::string("当前：")+titles[int(m)],layout::gold);
-    float w=(b.width-24)/4;
+    const auto& colors=gbastation::menus::menuPalette();
+    const auto track=b.rect(0,43,b.width,48);
+    ui::design::panel(b.draw,track,15*b.scale,b.scale,ui::SurfaceKind::Tab,
+                      ui::apple_tokens::MaterialRole::NavigationGlass,gbastation::menus::menuDark());
+    const float w=(b.width-8)/4;
     for(int i=0;i<4;++i){
-        auto rect=b.rect(i*(w+8),43,w,48);
+        const auto rect=b.rect(4+i*w,47,w,40);
         if(ws.focus&&i==int(m)){ImGui::SetKeyboardFocusHere();ws.focus=false;}
-        auto row=b.control(keys[i],rect,layout::card,i==int(m));b.center(rect,20,titles[i],i==int(m)?layout::gold:layout::ink);
-        if(row.activated&&i!=int(m)){switchMode(Mode(i));ws.focus=false;}
+        ImGui::SetCursorScreenPos(rect.min);
+        const bool pressed=ImGui::InvisibleButton(keys[i],rect.size(),ImGuiButtonFlags_EnableNav);
+        const bool focused=ImGui::IsItemFocused();
+        const bool activate=ui::itemActivation(pressed,rect,focused);
+        if(i==int(m)||ImGui::IsItemHovered()||focused)
+            b.draw.AddRectFilled(rect.min,rect.max,i==int(m)?colors.accent:colors.accentSoft,12*b.scale);
+        if(focused)ui::focusRing(b.draw,rect,12*b.scale,b.scale);
+        b.center(rect,19,titles[i],i==int(m)?IM_COL32_WHITE:colors.textPrimary);
+        if(activate&&i!=int(m)){switchMode(Mode(i));ws.focus=false;}
     }
 }
 void catalogList(const Board& b,Mode m,const fs::path& current){
@@ -287,16 +308,20 @@ void catalogList(const Board& b,Mode m,const fs::path& current){
     section(b,105,preset?"预设着色器":"内置着色器",preset?"A 应用　 X 参数　 − 删除预设":"A 应用当前项　 X 调整参数");
     ImGui::SetCursorScreenPos(b.point(0,164));
     fs::path chosen;bool editParameters=false;
-    if(ImGui::BeginChild("##effect_list",{0,0},ImGuiChildFlags_NavFlattened,ImGuiWindowFlags_NoBackground)){
+    if(ImGui::BeginChild("##effect_list",{0,0},ImGuiChildFlags_NavFlattened,
+                         ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar)){
         Board l{b.scale};int i=0;
         for(const auto& a:ws.assets){
             if(a.mode!=m)continue;
             ImGui::PushID(a.file.generic_u8string().c_str());
             float y=i++*70.f+3;float rowWidth=l.width-(preset?179:103);
-            auto row=l.control("apply",l.rect(3,y,rowWidth-5,61),layout::card,current==a.file);
-            l.label(18,y+3,21,stem(a.file),layout::ink,rowWidth-118);
-            l.label(18,y+33,15,a.detail,layout::muted,rowWidth-31);
-            if(current==a.file)l.label(rowWidth-89,y+12,15,"已选用",layout::mint);
+            const auto name=stem(a.file);
+            const bool selected=current==a.file;
+            const auto row=ui::design::listRow("apply",l.rect(3,y,rowWidth-5,61),woplay_menu::menuFonts(),
+                {"",nullptr,selected?"已选用":nullptr},selected,gbastation::menus::menuDark(),l.scale);
+            const float space=rowWidth-(selected?128:36);
+            l.label(18,y+4,20,name,layout::ink,space);
+            l.label(18,y+33,15,a.detail,layout::muted,space);
             const bool param=l.action("params",rowWidth+3,y+7,92,46,"X 参数");
             bool focused=row.focused||ImGui::IsItemFocused();
             bool remove=false;
@@ -333,7 +358,8 @@ void localPage(const Board& b,const fs::path& path){
     ImGui::SetCursorScreenPos(b.point(0,211));
     std::vector<Layer> changedLayers;
     int movedTo=-1;
-    if(ImGui::BeginChild("##stack",{0,0},ImGuiChildFlags_NavFlattened,ImGuiWindowFlags_NoBackground)){
+    if(ImGui::BeginChild("##stack",{0,0},ImGuiChildFlags_NavFlattened,
+                         ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar)){
         Board l{b.scale};float y=3;
         for(size_t i=0;i<stack.labels.size();++i){
             if(i<2){l.label(4,y,18,i==0?"主着色器":"叠加着色器",layout::gold);y+=32;}
@@ -387,8 +413,9 @@ void pick(const Board& b,bool append){
         ImGui::SetCursorScreenPos(row.min);
         if(ws.focusFile&&ready){ImGui::SetKeyboardFocusHere();ws.focusFile=false;}
         ui::CapsuleOptions opt;opt.shape=ui::CapsuleShape::RoundedRectangle;opt.cornerRadius=10;
-        opt.textColor=opt.selectedTextColor=IM_COL32_WHITE;
-        auto paper=ui::darkGlassPaper();paper.themeColor=false;
+        opt.textColor=opt.selectedTextColor=gbastation::menus::menuPalette().textPrimary;
+        auto paper=ui::design::material(ui::SurfaceKind::Capsule,ui::apple_tokens::MaterialRole::InteractiveGlass,
+                                        gbastation::menus::menuDark());
         return ui::capsule(id,row,woplay_menu::menuFonts(),"",nullptr,nullptr,false,b.scale,paper,opt).activated;
     };
     const auto toolbar=[&](ImVec2 start,float width){
@@ -437,17 +464,62 @@ void pick(const Board& b,bool append){
         openPage(Page::List);
     }
 }
+void parameterRow(const Board& l,float top,Editor& e,const TicoSlang::Parameter& p){
+    float v=e.values[p.id].get<float>();char range[100];
+    std::snprintf(range,sizeof(range),"%.4g – %.4g    ·    步长 %.4g",p.minimum,p.maximum,p.step);
+    ImGui::PushID(p.id.c_str());
+    const bool toggle=p.minimum==0&&p.maximum==1&&p.step==1;
+    const float step=p.step>0?p.step:(p.maximum-p.minimum)/100.f;
+    if(e.restoreFocus && !(ImGui::GetCurrentContext()->CurrentItemFlags&ImGuiItemFlags_Disabled) &&
+       (e.focusedParameter.empty()||e.focusedParameter==p.id)){
+        ImGui::SetKeyboardFocusHere();e.restoreFocus=false;
+    }
+    const auto r=l.rect(3,top,l.width-6,66);
+    auto row=l.control("parameter",r);
+    const float left=l.width*.52f,right=l.width-22;
+    const float old=v;
+    if(row.focused){
+        if(!e.restoreFocus)e.focusedParameter=p.id;
+        const bool dec=ImGui::IsKeyPressed(ImGuiKey_LeftArrow)||ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft);
+        const bool inc=ImGui::IsKeyPressed(ImGuiKey_RightArrow)||ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight);
+        if(dec||inc){
+            ImGui::NavMoveRequestCancel();
+            v=toggle?(inc?1.f:0.f):std::clamp(v+(inc?step:-step),p.minimum,p.maximum);
+        }
+    }
+    if(toggle&&row.activated)v=old>=.5f?0.f:1.f;
+    if(!toggle&&ImGui::IsItemActive()&&ImGui::IsMouseDown(0)){
+        float mouse=(ImGui::GetIO().MousePos.x-l.origin.x)/l.scale;
+        const auto start=(ImGui::GetIO().MouseClickedPos[0].x-l.origin.x)/l.scale;
+        if(start>=left-8){
+            const float fraction=std::clamp((mouse-left)/(right-left),0.f,1.f);
+            v=p.minimum+fraction*(p.maximum-p.minimum);
+            if(step>0)v=std::clamp(p.minimum+std::round((v-p.minimum)/step)*step,p.minimum,p.maximum);
+        }
+    }
+    if(row.focused)l.draw.AddRect(r.min,r.max,layout::accent,12*l.scale,2*l.scale);
+    l.label(16,top+4,19,p.description,layout::ink,l.width*.5f-18);
+    l.label(16,top+37,14,range,layout::muted);
+    char value[36];std::snprintf(value,sizeof(value),"%.5g",double(v));
+    l.center(l.rect(left,top+4,right-left,29),18,toggle?(v>=.5f?"开启":"关闭"):value);
+    const auto track=l.rect(left,top+45,right-left,4);
+    l.draw.AddRectFilled(track.min,track.max,layout::line,2*l.scale);
+    const float fraction=p.maximum>p.minimum?std::clamp((v-p.minimum)/(p.maximum-p.minimum),0.f,1.f):0.f;
+    const ImVec2 knob{track.min.x+fraction*track.size().x,track.min.y+2*l.scale};
+    l.draw.AddLine({track.min.x,knob.y},knob,layout::accent,3*l.scale);
+    l.draw.AddCircleFilled(knob,6*l.scale,row.focused?layout::gold:layout::ink);
+    const bool changed=v!=old;
+    ImGui::PopID();
+    if(changed){e.values[p.id]=v;woplay_host::previewShader(e.file.generic_u8string(),e.values);}
+}
 bool parameters(const Board& b){
     auto& e=ws.editor;
     b.label(4,0,24,"调整参数");b.label(4,37,16,em::insideDirectory(e.file,shared()/"drafts")?"本地组合":stem(e.file),layout::muted,b.width-540);
     const bool show=b.action("show",b.width-444,2,78,40,"Y 预览");
     if(show||(!(ImGui::GetCurrentContext()->CurrentItemFlags&ImGuiItemFlags_Disabled)&&
               pressed(ImGuiKey_GamepadFaceUp,ImGuiKey_Y))){e.restoreFocus=true;return true;}
-    if(b.action("defaults",b.width-357,2,110,40,"恢复默认")){
-        for(auto& p:e.preset.parameters){
-            std::string prefix="Layer"+std::to_string(e.layer+1)+"_";
-            if(e.stack.labels.size()==1||p.id.rfind(prefix,0)==0)e.values[p.id]=p.initial;
-        }
+    if(b.action("defaults",b.width-357,2,110,40,"全部重置")){
+        for(const auto& p:e.preset.parameters)e.values[p.id]=p.initial;
         woplay_host::previewShader(e.file.generic_u8string(),e.values);
     }
     if(b.action("apply",b.width-238,2,112,40,"确认应用",layout::primary)){finishEdit();return false;}
@@ -457,70 +529,27 @@ bool parameters(const Board& b){
         else back();
         return false;
     }
-    float y=78;
-    if(e.stack.labels.size()>1){
-        ImGui::SetCursorScreenPos(b.point(4,y));ImGui::SetNextItemWidth((b.width-8)*b.scale);
-        auto name=[&](int i){return (i?"叠加层 "+std::to_string(i):std::string("主着色器"))+"  ·  "+stem(e.stack.labels[i]);};
-        if(ImGui::BeginCombo("##layer",name(e.layer).c_str())){
-            for(size_t i=0;i<e.stack.labels.size();++i){ImGui::PushID(int(i));if(ImGui::Selectable(name(int(i)).c_str(),e.layer==int(i))){e.layer=int(i);e.focusedParameter.clear();e.restoreFocus=true;}ImGui::PopID();}
-            ImGui::EndCombo();
+    ImGui::SetCursorScreenPos(b.point(0,78));
+    if(ImGui::BeginChild("##parameters",{0,0},ImGuiChildFlags_NavFlattened,
+                         ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar)){
+        Board list{b.scale};
+        float y=3;
+        for(size_t i=0;i<e.stack.labels.size();++i){
+            const auto title=(i?"叠加层 "+std::to_string(i):std::string("主着色器"))+"  ·  "+stem(e.stack.labels[i]);
+            list.label(6,y,19,title,layout::gold,list.width-12);
+            y+=36;
+            const auto& indices=e.layerParameters[i];
+            for(size_t index:indices){
+                parameterRow(list,y,e,e.preset.parameters[index]);
+                y+=77;
+            }
+            if(indices.empty()){
+                list.label(16,y,16,"此层没有可调整的参数。",layout::muted);
+                y+=34;
+            }
+            y+=10;
         }
-        y+=53;
-    }
-    ImGui::SetCursorScreenPos(b.point(0,y));
-    if(ImGui::BeginChild("##parameters",{0,0},ImGuiChildFlags_NavFlattened,ImGuiWindowFlags_NoBackground)){
-        Board l{b.scale};int n=0;
-        for(const auto& p:e.preset.parameters){
-            auto prefix="Layer"+std::to_string(e.layer+1)+"_";
-            if(e.stack.labels.size()>1&&p.id.rfind(prefix,0)!=0)continue;
-            float top=n++*77.f+3;float v=e.values[p.id].get<float>();char range[100];
-            std::snprintf(range,sizeof(range),"%.4g – %.4g    ·    步长 %.4g",p.minimum,p.maximum,p.step);
-            ImGui::PushID(p.id.c_str());
-            const bool toggle=p.minimum==0&&p.maximum==1&&p.step==1;
-            const float step=p.step>0?p.step:(p.maximum-p.minimum)/100.f;
-            if(e.restoreFocus&&(e.focusedParameter.empty()||e.focusedParameter==p.id)){
-                ImGui::SetKeyboardFocusHere();e.restoreFocus=false;
-            }
-            const auto r=l.rect(3,top,l.width-6,66);
-            auto row=l.control("parameter",r);
-            const float left=l.width*.52f,right=l.width-22;
-            const float old=v;
-            if(row.focused){
-                e.focusedParameter=p.id;
-                const bool dec=ImGui::IsKeyPressed(ImGuiKey_LeftArrow)||ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft);
-                const bool inc=ImGui::IsKeyPressed(ImGuiKey_RightArrow)||ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight);
-                if(dec||inc){
-                    ImGui::NavMoveRequestCancel();
-                    v=toggle?(inc?1.f:0.f):std::clamp(v+(inc?step:-step),p.minimum,p.maximum);
-                }
-            }
-            if(toggle&&row.activated)v=old>=.5f?0.f:1.f;
-            if(!toggle&&ImGui::IsItemActive()&&ImGui::IsMouseDown(0)){
-                float mouse=(ImGui::GetIO().MousePos.x-l.origin.x)/l.scale;
-                const auto start=(ImGui::GetIO().MouseClickedPos[0].x-l.origin.x)/l.scale;
-                if(start>=left-8){
-                    const float fraction=std::clamp((mouse-left)/(right-left),0.f,1.f);
-                    v=p.minimum+fraction*(p.maximum-p.minimum);
-                    if(step>0)v=std::clamp(p.minimum+std::round((v-p.minimum)/step)*step,p.minimum,p.maximum);
-                }
-            }
-            if(row.focused)l.draw.AddRect(r.min,r.max,layout::accent,12*l.scale,2*l.scale);
-            l.label(16,top+4,19,p.description,layout::ink,l.width*.5f-18);
-            l.label(16,top+37,14,range,layout::muted);
-            char value[36];std::snprintf(value,sizeof(value),"%.5g",double(v));
-            l.center(l.rect(left,top+4,right-left,29),18,toggle?(v>=.5f?"开启":"关闭"):value);
-            const auto track=l.rect(left,top+45,right-left,4);
-            l.draw.AddRectFilled(track.min,track.max,layout::line,2*l.scale);
-            const float fraction=p.maximum>p.minimum?std::clamp((v-p.minimum)/(p.maximum-p.minimum),0.f,1.f):0.f;
-            const ImVec2 knob{track.min.x+fraction*track.size().x,track.min.y+2*l.scale};
-            l.draw.AddLine({track.min.x,knob.y},knob,layout::accent,3*l.scale);
-            l.draw.AddCircleFilled(knob,6*l.scale,row.focused?layout::gold:layout::ink);
-            const bool changed=v!=old;
-            ImGui::PopID();
-            if(changed){e.values[p.id]=v;woplay_host::previewShader(e.file.generic_u8string(),e.values);}
-        }
-        if(!n)l.label(4,5,18,"此着色器没有可调整的参数。",layout::muted);
-        l.finish(std::max(48.f,n*77.f+3));
+        list.finish(y);
     }
     ImGui::EndChild();return false;
 }

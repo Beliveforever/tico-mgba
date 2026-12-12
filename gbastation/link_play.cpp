@@ -386,7 +386,7 @@ void heading(const char* title,float scale) {
     const auto pos=ImGui::GetCursorScreenPos();
     const float right=pos.x+ImGui::GetContentRegionAvail().x;
     draw.AddRectFilled(pos,{pos.x+4*scale,pos.y+25*scale},IM_COL32(111,218,213,255),2*scale);
-    ui::sectionHeading(draw,woplay_menu::menuFonts(),22*scale,{pos.x+14*scale,pos.y},ui::glassInk,title,scale);
+    ui::sectionHeading(draw,woplay_menu::menuFonts(),22*scale,{pos.x+14*scale,pos.y},gbastation::menus::menuPalette().textPrimary,title,scale);
     draw.AddLine({pos.x,pos.y+34*scale},{right,pos.y+34*scale},IM_COL32(175,209,225,88),scale);
     ImGui::Dummy({0,38*scale});
 }
@@ -513,7 +513,6 @@ void entryPage(Session& s,TicoCore& single,const Board& b){
     const float w=(b.width-38)/2, left=10, right=left+w+18, y=92;
     for(int i=0;i<2;++i){
         float x=i?right:left;
-        b.box(b.rect(x,y,w,271),card);
         auto tile=b.rect(x+18,y+18,46,46);
         b.box(tile,card,11);
         if(i){
@@ -616,7 +615,8 @@ void browsePage(Session& s,const Board& b){
     b.label(38,148,15,rooms.empty()?"尚未发现可加入的房间，可手动输入地址":"已发现 "+std::to_string(rooms.size())+" 个可加入的房间",muted);
     bool activate=false;
     ImGui::SetCursorScreenPos(b.point(10,188));
-    if(ImGui::BeginChild("nearby_rooms",{(b.width-20)*b.scale,186*b.scale},ImGuiChildFlags_NavFlattened,ImGuiWindowFlags_NoBackground)){
+    if(ImGui::BeginChild("nearby_rooms",{(b.width-20)*b.scale,186*b.scale},ImGuiChildFlags_NavFlattened,
+                         ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar)){
         Board list{b.scale};
         for(size_t i=0;i<=rooms.size();++i){
             const auto* r=i?&rooms[i-1]:nullptr;const std::string id=r?r->id:"";
@@ -662,12 +662,8 @@ void leaveDialog(Session& s,float scale){
     ImGui::PushStyleColor(ImGuiCol_Border,IM_COL32(0,0,0,0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,18*scale);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{22*scale,16*scale});
-    if(ImGui::BeginPopupModal(id,nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings)){
+    if(ImGui::BeginPopupModal(id,nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoScrollbar)){
         Board b{scale};
-        const auto at=ImGui::GetWindowPos(),sz=ImGui::GetWindowSize();
-        const ui::Rect bounds{at,{at.x+sz.x,at.y+sz.y}};
-        b.box(bounds,card,18);
-        b.draw.AddRectFilled(bounds.min,bounds.max,IM_COL32(8,8,10,108),18*scale);
         b.label(1,2,26,"离开房间");
         b.label(1,51,17,s.kind==Kind::Host?"离开将关闭房间，并断开所有玩家的连接。":"离开后将断开与当前房间的连接。",muted);
         float half=(b.width-12)/2;
@@ -700,7 +696,7 @@ void panel(Session& s,TicoCore& single,const std::vector<SDL_GameController*>& p
             ImGui::SetNextItemWidth(extent.x);
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{12*scale,(extent.y-ImGui::GetFontSize())*.5F});
             ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,8*scale);
-            const ui::ScopedTextField field(scale,ui::glassInk,extent);
+            const ui::ScopedTextField field(scale,gbastation::menus::menuPalette().textPrimary,extent);
             ImGui::InputText("##address",s.ip,sizeof(s.ip),ImGuiInputTextFlags_AutoSelectAll);
             ImGui::PopStyleVar(2);
         }
@@ -720,7 +716,10 @@ void panel(Session& s,TicoCore& single,const std::vector<SDL_GameController*>& p
         if(button("restart","确认重启",scale,half,false,true)){if(s.kind==Kind::Guest)beginRoom(s,single,false);else start(s,single);}
         break;
     }
-    case Page::Lobby: roomPage(s,Board{scale});leaveDialog(s,scale);break;
+    case Page::Lobby:
+        if(!s.leavePrompt)roomPage(s,Board{scale});
+        leaveDialog(s,scale);
+        break;
     case Page::Pause:{
         heading("联机暂停",scale);
         if(canResume(s)&&button("resume","继续游戏",scale))resume(s);

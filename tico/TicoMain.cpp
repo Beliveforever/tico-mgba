@@ -9,6 +9,10 @@
 #ifdef WOPLAY_HOST
 #include "../gbastation/session_data.hpp"
 #include "../gbastation/link_play.hpp"
+#include "../gbastation/netplay.hpp"
+#ifdef WOPLAY_SHARED_NETPLAY
+#include "woplay/menus/core_menu.hpp"
+#endif
 #include "../gbastation/rewind_hud.hpp"
 #include "woplay/input/actions.hpp"
 #include "woplay/ui_components/binding_capture.hpp"
@@ -84,6 +88,8 @@ namespace woplay_menu { void checkIosMenu(); }
 #endif
 static SDL_Window *g_window = nullptr;
 #if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
+#include "woplay/resources/assets.hpp"
+static ImTextureID touchButtonTexture = ImTextureID_Invalid;
 static void HandleTouchInput(const SDL_Event& event);
 #ifdef WOPLAY_EMBEDDED_IOS
 static bool backgrounded = false;
@@ -546,6 +552,12 @@ void CleanupWindow()
     CloseControllers();
 
     g_chain.reset();
+#if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
+    if (touchButtonTexture != ImTextureID_Invalid) {
+        TicoVulkan::DestroyTexture(touchButtonTexture);
+        touchButtonTexture = ImTextureID_Invalid;
+    }
+#endif
     TicoSlang::Shutdown();
     TicoVulkan::Shutdown();
 #ifndef __SWITCH__
@@ -1494,6 +1506,10 @@ constexpr TouchControl touchControls[] = {
     {.167f, .785f, SwitchBit(SwitchButton::Right), ">"},
     {.84f, .83f, SwitchBit(SwitchButton::B), "B"},
     {.925f, .74f, SwitchBit(SwitchButton::A), "A"},
+#if defined(WOPLAY_SNES9X) || defined(WOPLAY_GENESIS)
+    {.925f, .55f, SwitchBit(SwitchButton::X), "X"},
+    {.84f, .64f, SwitchBit(SwitchButton::Y), "Y"},
+#endif
     {.10f, .12f, SwitchBit(SwitchButton::L), "L"},
     {.90f, .12f, SwitchBit(SwitchButton::R), "R"},
     {.44f, .925f, SwitchBit(SwitchButton::Minus), "SEL"},
@@ -1555,14 +1571,23 @@ static void HandleTouchInput(const SDL_Event& event) {
 }
 
 static void DrawTouchControls(ImDrawList& draw, ImVec2 size) {
+    if (touchButtonTexture == ImTextureID_Invalid) {
+        static constexpr char face[] = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+          <defs><linearGradient id="glass" x2="0" y2="1"><stop stop-color="#ffffff" stop-opacity=".42"/>
+          <stop offset=".49" stop-color="#66727c" stop-opacity=".36"/><stop offset="1" stop-color="#171c22" stop-opacity=".60"/></linearGradient></defs>
+          <circle cx="64" cy="64" r="60" fill="url(#glass)" stroke="#ffffff" stroke-opacity=".72" stroke-width="3"/>
+        </svg>)svg";
+        const auto image = gbastation::resources::decodeImage({face, face + sizeof(face) - 1});
+        if (!image.rgba.empty()) touchButtonTexture = TicoVulkan::CreateTextureRGBA(image.rgba.data(), image.width, image.height);
+    }
     const float radius = TouchRadius(size);
     const auto held = TouchButtonsHeld();
     auto* font = ImGui::GetFont();
     for (const auto& control : touchControls) {
         const ImVec2 center{control.x * size.x, control.y * size.y};
-        const auto fill = (held & control.mask) ? IM_COL32(66, 126, 207, 211) : IM_COL32(16, 23, 40, 120);
-        draw.AddCircleFilled(center, radius, fill);
-        draw.AddCircle(center, radius, IM_COL32(234, 242, 255, 130), 0, std::max(1.0f, radius * .035f));
+        if (touchButtonTexture != ImTextureID_Invalid)
+            draw.AddImage(touchButtonTexture, {center.x-radius, center.y-radius}, {center.x+radius, center.y+radius},
+                          {0,0}, {1,1}, (held & control.mask) ? IM_COL32(120,215,255,255) : IM_COL32_WHITE);
         const float textSize = radius * .53f;
         const auto text = font->CalcTextSizeA(textSize, size.x, 0, control.label);
         draw.AddText(font, textSize, {center.x - text.x * .5f, center.y - text.y * .5f},
@@ -2324,6 +2349,36 @@ static void ShowLibrary()
     OpenMenu();
 }
 
+#ifdef WOPLAY_SHARED_NETPLAY
+static uint16_t netplayButtons=0;
+
+static void ReadNetplayInput(SDL_GameController* pad){
+    const auto held=pad?SwitchButtonsHeld(pad):0;
+    const auto& def=hotkeyDefinitions[Menu];
+    const auto binding=woplay_host::option(def.key,def.fallback);
+    auto menu=ReadHotkey(binding,held);
+    if(!menu.down&&def.keyboard&&gbastation::input_binding::includesChord(binding,def.fallback))
+        menu=ReadHotkey(def.keyboard,held);
+    if(menu.down&&!hotkeyHeld[Menu])netplay::toggleMenu();
+    hotkeyHeld[Menu]=menu.down;
+    netplayButtons=0;
+    if(netplay::menuVisible()){
+        if(pad)FeedMenu(pad);
+        FeedMenuTouch();
+        return;
+    }
+    for(const auto& mapping:kButtonMappings){
+        const auto key=woplay_host::option(mapping.key,mapping.fallback);
+        if(MappingHeld(key,held&~menu.pad,true,nullptr,&menu.keys))
+            netplayButtons|=uint16_t(1u<<mapping.retroId);
+    }
+    if(g_waitGameInput){
+        if(!netplayButtons&&!menu.down)g_waitGameInput=false;
+        netplayButtons=0;
+    }
+}
+#endif
+
 void HandleInput()
 {
     SDL_GameController *controllers[TicoInputPorts] = {};
@@ -2342,6 +2397,12 @@ void HandleInput()
 #ifdef WOPLAY_HOST
 #ifdef WOPLAY_GBA_LINK
     if(linkplay::active())return;
+#endif
+#ifdef WOPLAY_SHARED_NETPLAY
+    if(netplay::active()){
+        ReadNetplayInput(numControllers?controllers[0]:nullptr);
+        return;
+    }
 #endif
 #endif
     RunMenuAction();
@@ -2492,6 +2553,14 @@ void Render()
         LOG_DEBUG("RENDER", "Frame %d: Render starting", frameCount);
     }
 
+#ifdef WOPLAY_SHARED_NETPLAY
+    if(netplay::active()){
+        netplay::poll();
+        if(netplay::menuVisible())OpenMenu();
+        else CloseMenu();
+    }
+#endif
+
 #ifdef __SWITCH__
     UpdateScreenMode();
 #endif
@@ -2565,6 +2634,12 @@ void Render()
     int emulatedFrames=0;
 
 #ifdef WOPLAY_HOST
+#ifdef WOPLAY_SHARED_NETPLAY
+    if(g_core&&netplay::active()) {
+        if(g_menuOpen)ResetFramePacing();
+        else emulatedFrames=netplay::advance(FramesToEmulate(),netplayButtons);
+    } else
+#endif
     if(g_core&&rewindVisible) {
         ResetFramePacing();
         g_core->Idle();
@@ -2621,6 +2696,9 @@ void Render()
     const auto gameFrame = DrawGame(cmd, ImGui::GetBackgroundDrawList(), displaySize);
     if(!rewindVisible)UpdateHud(ImGui::GetIO().DeltaTime,emulatedFrames,rewindActive);
     if (woplay_host::active()) {
+#ifdef WOPLAY_SHARED_NETPLAY
+        const auto roomPage=netplay::menuVisible()?std::optional(netplay::subpage()):std::nullopt;
+#endif
         woplay_menu::draw(g_core.get(),gameFrame,[gameFrame](ImVec2 point) {
             if(g_lastFrame.data.empty()||!g_lastFrame.width||!g_lastFrame.height||gameFrame.z<=0||gameFrame.w<=0)
                 return 0.F;
@@ -2638,7 +2716,11 @@ void Render()
                 return table;
             }();
             return .2126F*linear[color[0]]+.7152F*linear[color[1]]+.0722F*linear[color[2]];
-        });
+        }
+#ifdef WOPLAY_SHARED_NETPLAY
+        ,roomPage?&*roomPage:nullptr
+#endif
+        );
         if(g_core&&g_core->CanUndoLoadState()&&!g_menuOpen&&!rewindVisible)
             woplay_menu::drawLoadUndoHint(std::chrono::duration<float>(g_loadUndoUntil-FrameClock::now()).count());
     }
@@ -2710,8 +2792,12 @@ void Render()
 // Main
 //==============================================================================
 
-#ifdef WOPLAY_EMBEDDED_IOS
+#ifdef WOPLAY_IOS_FRAMEWORK
+extern "C" __attribute__((visibility("default"))) int woplay_core_run_v1(int argc, char **argv)
+#elif defined(WOPLAY_EMBEDDED_IOS)
 extern "C" int woplay_mgba_main(int argc, char **argv)
+#elif defined(WOPLAY_POSIX_MODULE)
+extern "C" __attribute__((visibility("default"))) int woplay_core_run_v1(int argc, char **argv)
 #else
 int main(int argc, char *argv[])
 #endif
@@ -2993,6 +3079,12 @@ int main(int argc, char *argv[])
     }
 
     LOG_INFO("HOME", "Starting cleanup...");
+#ifdef WOPLAY_SHARED_NETPLAY
+    if(!netplay::close()){
+        g_woplayAutoSaved=true;
+        woplayError="Could not restore the guest's local state";
+    }
+#endif
 #if defined(WOPLAY_HOST) && defined(WOPLAY_GBA_LINK)
     if(linkplay::playing())g_woplayAutoSaved=true;
     TicoVulkan::WaitIdle();
