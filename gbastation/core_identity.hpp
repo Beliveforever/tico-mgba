@@ -9,8 +9,8 @@
 #define WOPLAY_CORE_NAME "YabaSanshiro"
 #define WOPLAY_DISC_CORE
 #elif defined(WOPLAY_SNES9X)
-#define WOPLAY_CORE_ID "snes9x"
-#define WOPLAY_CORE_NAME "Snes9x"
+#define WOPLAY_CORE_ID WOPLAY_SNES_ID
+#define WOPLAY_CORE_NAME WOPLAY_SNES_NAME
 #elif defined(WOPLAY_FCEUMM)
 #define WOPLAY_CORE_ID "fceumm"
 #define WOPLAY_CORE_NAME "FCEUmm"
@@ -21,6 +21,10 @@
 #define WOPLAY_GBA_LINK
 #define WOPLAY_CORE_ID "mgba"
 #define WOPLAY_CORE_NAME "mGBA"
+#endif
+
+#ifndef WOPLAY_OPTION_PREFIX
+#define WOPLAY_OPTION_PREFIX WOPLAY_CORE_ID "_"
 #endif
 
 #if defined(WOPLAY_GBA_LINK) || defined(WOPLAY_GENESIS) || defined(WOPLAY_FCEUMM) || defined(WOPLAY_SNES9X)

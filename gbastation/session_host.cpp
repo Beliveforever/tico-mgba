@@ -567,7 +567,7 @@ std::string overlayPath() {
 std::vector<std::pair<std::string, std::string>> nativeOptions(bool running) {
     std::vector<std::pair<std::string, std::string>> values;
     for (const auto& definition : core.options)
-        if (definition.key.rfind(WOPLAY_CORE_ID "_", 0) == 0 && (!running || !definition.definition.value("restart", false)))
+        if (definition.key.rfind(WOPLAY_OPTION_PREFIX, 0) == 0 && (!running || !definition.definition.value("restart", false)))
             values.emplace_back(definition.key, option(definition.key));
     return values;
 }
