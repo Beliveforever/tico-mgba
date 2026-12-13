@@ -58,6 +58,7 @@ void GBAMemoryInit(struct GBA* gba) {
 	gba->memory.rom = 0;
 	gba->memory.romSize = 0;
 	gba->memory.romMask = 0;
+	gba->memory.wramSize = GBA_SIZE_EWRAM;
 	gba->memory.hw.p = gba;
 
 	int i;
@@ -90,8 +91,8 @@ void GBAMemoryInit(struct GBA* gba) {
 	gba->memory.agbPrintBuffer = NULL;
 	gba->memory.agbPrintBufferBackup = NULL;
 
-	gba->memory.wram = anonymousMemoryMap(GBA_SIZE_EWRAM + GBA_SIZE_IWRAM);
-	gba->memory.iwram = &gba->memory.wram[GBA_SIZE_EWRAM >> 2];
+	gba->memory.wram = anonymousMemoryMap(GBA_SIZE_EWRAM_EXTENDED + GBA_SIZE_IWRAM);
+	gba->memory.iwram = &gba->memory.wram[GBA_SIZE_EWRAM_EXTENDED >> 2];
 
 	GBADMAInit(gba);
 	GBAUnlCartInit(gba);
@@ -102,7 +103,7 @@ void GBAMemoryInit(struct GBA* gba) {
 }
 
 void GBAMemoryDeinit(struct GBA* gba) {
-	mappedMemoryFree(gba->memory.wram, GBA_SIZE_EWRAM + GBA_SIZE_IWRAM);
+	mappedMemoryFree(gba->memory.wram, GBA_SIZE_EWRAM_EXTENDED + GBA_SIZE_IWRAM);
 	if (gba->memory.rom) {
 		mappedMemoryFree(gba->memory.rom, gba->memory.romSize);
 	}
@@ -118,7 +119,7 @@ void GBAMemoryDeinit(struct GBA* gba) {
 
 void GBAMemoryReset(struct GBA* gba) {
 	if (gba->memory.wram && gba->memory.rom) {
-		memset(gba->memory.wram, 0, GBA_SIZE_EWRAM);
+		memset(gba->memory.wram, 0, gba->memory.wramSize);
 	}
 
 	if (gba->memory.iwram) {
@@ -290,7 +291,7 @@ static void GBASetActiveRegion(struct ARMCore* cpu, uint32_t address) {
 		} else {
 			cpu->memory.activeMask &= -WORD_SIZE_ARM;
 		}
-		if (newRegion < GBA_REGION_ROM0 || (address & (GBA_SIZE_ROM0 - 1)) < memory->romSize) {
+		if (newRegion < GBA_REGION_ROM0 || (address & GBAROMAddressMask(memory)) < memory->romSize) {
 			return;
 		}
 	}
@@ -308,7 +309,7 @@ static void GBASetActiveRegion(struct ARMCore* cpu, uint32_t address) {
 	case GBA_REGION_EWRAM:
 		cpu->memory.accessSource = mACCESS_PROGRAM;
 		cpu->memory.activeRegion = memory->wram;
-		cpu->memory.activeMask = GBA_SIZE_EWRAM - 1;
+		cpu->memory.activeMask = memory->wramSize - 1;
 		break;
 	case GBA_REGION_IWRAM:
 		cpu->memory.accessSource = mACCESS_PROGRAM;
@@ -344,7 +345,7 @@ static void GBASetActiveRegion(struct ARMCore* cpu, uint32_t address) {
 		cpu->memory.accessSource = mACCESS_PROGRAM;
 		cpu->memory.activeRegion = memory->rom;
 		cpu->memory.activeMask = memory->romMask;
-		if ((address & (GBA_SIZE_ROM0 - 1)) < memory->romSize) {
+		if ((address & GBAROMAddressMask(memory)) < memory->romSize) {
 			break;
 		}
 		if ((address & 0x00FFFFFE) == AGB_PRINT_FLUSH_ADDR && memory->agbPrintProtect == 0x20) {
@@ -394,7 +395,7 @@ static void GBASetActiveRegion(struct ARMCore* cpu, uint32_t address) {
 	}
 
 #define LOAD_EWRAM \
-	LOAD_32(value, address & (GBA_SIZE_EWRAM - 4), memory->wram); \
+	LOAD_32(value, address & (memory->wramSize - 4), memory->wram); \
 	wait += waitstatesRegion[GBA_REGION_EWRAM];
 
 #define LOAD_IWRAM LOAD_32(value, address & (GBA_SIZE_IWRAM - 4), memory->iwram);
@@ -424,8 +425,8 @@ static void GBASetActiveRegion(struct ARMCore* cpu, uint32_t address) {
 
 #define LOAD_CART \
 	wait += waitstatesRegion[address >> BASE_OFFSET]; \
-	if ((address & (GBA_SIZE_ROM0 - 4)) < memory->romSize) { \
-		LOAD_32(value, address & (GBA_SIZE_ROM0 - 4), memory->rom); \
+	if ((address & (GBAROMAddressMask(memory) - 3)) < memory->romSize) { \
+		LOAD_32(value, address & (GBAROMAddressMask(memory) - 3), memory->rom); \
 	} else if (memory->unl.type == GBA_UNL_CART_VFAME) { \
 		value = GBAVFameGetPatternValue(address, 32); \
 	} else { \
@@ -553,7 +554,7 @@ uint32_t GBALoad16(struct ARMCore* cpu, uint32_t address, int* cycleCounter) {
 		}
 		break;
 	case GBA_REGION_EWRAM:
-		LOAD_16(value, address & (GBA_SIZE_EWRAM - 2), memory->wram);
+		LOAD_16(value, address & (memory->wramSize - 2), memory->wram);
 		wait = memory->waitstatesNonseq16[GBA_REGION_EWRAM];
 		break;
 	case GBA_REGION_IWRAM:
@@ -589,11 +590,11 @@ uint32_t GBALoad16(struct ARMCore* cpu, uint32_t address, int* cycleCounter) {
 	case GBA_REGION_ROM1_EX:
 	case GBA_REGION_ROM2:
 		wait = memory->waitstatesNonseq16[address >> BASE_OFFSET];
-		if ((address & (GBA_SIZE_ROM0 - 2)) < memory->romSize) {
-			LOAD_16(value, address & (GBA_SIZE_ROM0 - 2), memory->rom);
+		if ((address & (GBAROMAddressMask(memory) - 1)) < memory->romSize) {
+			LOAD_16(value, address & (GBAROMAddressMask(memory) - 1), memory->rom);
 		} else if (memory->unl.type == GBA_UNL_CART_VFAME) {
 			value = GBAVFameGetPatternValue(address, 16);
-		} else if ((address & (GBA_SIZE_ROM0 - 2)) >= AGB_PRINT_BASE) {
+		} else if ((address & (GBAROMAddressMask(memory) - 1)) >= AGB_PRINT_BASE) {
 			uint32_t agbPrintAddr = address & 0x00FFFFFF;
 			if (agbPrintAddr == AGB_PRINT_PROTECT) {
 				value = memory->agbPrintProtect;
@@ -614,8 +615,8 @@ uint32_t GBALoad16(struct ARMCore* cpu, uint32_t address, int* cycleCounter) {
 			value = GBASavedataReadEEPROM(&memory->savedata);
 		} else if ((address & 0x0DFC0000) >= 0x0DF80000 && memory->hw.devices & HW_EREADER) {
 			value = GBACartEReaderRead(&memory->ereader, address);
-		} else if ((address & (GBA_SIZE_ROM0 - 2)) < memory->romSize) {
-			LOAD_16(value, address & (GBA_SIZE_ROM0 - 2), memory->rom);
+		} else if ((address & (GBAROMAddressMask(memory) - 1)) < memory->romSize) {
+			LOAD_16(value, address & (GBAROMAddressMask(memory) - 1), memory->rom);
 		} else if (memory->unl.type == GBA_UNL_CART_VFAME) {
 			value = GBAVFameGetPatternValue(address, 16);
 		} else {
@@ -668,7 +669,7 @@ uint32_t GBALoad8(struct ARMCore* cpu, uint32_t address, int* cycleCounter) {
 		}
 		break;
 	case GBA_REGION_EWRAM:
-		value = ((uint8_t*) memory->wram)[address & (GBA_SIZE_EWRAM - 1)];
+		value = ((uint8_t*) memory->wram)[address & (memory->wramSize - 1)];
 		wait = memory->waitstatesNonseq16[GBA_REGION_EWRAM];
 		break;
 	case GBA_REGION_IWRAM:
@@ -705,8 +706,8 @@ uint32_t GBALoad8(struct ARMCore* cpu, uint32_t address, int* cycleCounter) {
 	case GBA_REGION_ROM2:
 	case GBA_REGION_ROM2_EX:
 		wait = memory->waitstatesNonseq16[address >> BASE_OFFSET];
-		if ((address & (GBA_SIZE_ROM0 - 1)) < memory->romSize) {
-			value = ((uint8_t*) memory->rom)[address & (GBA_SIZE_ROM0 - 1)];
+		if ((address & GBAROMAddressMask(memory)) < memory->romSize) {
+			value = ((uint8_t*) memory->rom)[address & GBAROMAddressMask(memory)];
 		} else if (memory->unl.type == GBA_UNL_CART_VFAME) {
 			value = GBAVFameGetPatternValue(address, 8);
 		} else {
@@ -728,7 +729,7 @@ uint32_t GBALoad8(struct ARMCore* cpu, uint32_t address, int* cycleCounter) {
 			value = GBACartEReaderReadFlash(&memory->ereader, address);
 		} else if (memory->savedata.type == GBA_SAVEDATA_SRAM) {
 			value = memory->savedata.data[address & (GBA_SIZE_SRAM - 1)];
-		} else if (memory->savedata.type == GBA_SAVEDATA_FLASH512 || memory->savedata.type == GBA_SAVEDATA_FLASH1M) {
+		} else if (memory->savedata.type == GBA_SAVEDATA_FLASH512 || memory->savedata.type == GBA_SAVEDATA_FLASH1M || memory->savedata.type == GBA_SAVEDATA_FLASH4M) {
 			value = GBASavedataReadFlash(&memory->savedata, address);
 		} else if (memory->hw.devices & HW_TILT) {
 			value = GBAHardwareTiltRead(&memory->hw, address & OFFSET_MASK);
@@ -757,7 +758,7 @@ uint32_t GBALoad8(struct ARMCore* cpu, uint32_t address, int* cycleCounter) {
 }
 
 #define STORE_EWRAM \
-	STORE_32(value, address & (GBA_SIZE_EWRAM - 4), memory->wram); \
+	STORE_32(value, address & (memory->wramSize - 4), memory->wram); \
 	wait += waitstatesRegion[GBA_REGION_EWRAM];
 
 #define STORE_IWRAM \
@@ -882,7 +883,7 @@ void GBAStore16(struct ARMCore* cpu, uint32_t address, int16_t value, int* cycle
 
 	switch (address >> BASE_OFFSET) {
 	case GBA_REGION_EWRAM:
-		STORE_16(value, address & (GBA_SIZE_EWRAM - 2), memory->wram);
+		STORE_16(value, address & (memory->wramSize - 2), memory->wram);
 		wait = memory->waitstatesNonseq16[GBA_REGION_EWRAM];
 		break;
 	case GBA_REGION_IWRAM:
@@ -1027,7 +1028,7 @@ void GBAStore8(struct ARMCore* cpu, uint32_t address, int8_t value, int* cycleCo
 
 	switch (address >> BASE_OFFSET) {
 	case GBA_REGION_EWRAM:
-		((int8_t*) memory->wram)[address & (GBA_SIZE_EWRAM - 1)] = value;
+		((int8_t*) memory->wram)[address & (memory->wramSize - 1)] = value;
 		wait = memory->waitstatesNonseq16[GBA_REGION_EWRAM];
 		break;
 	case GBA_REGION_IWRAM:
@@ -1072,7 +1073,7 @@ void GBAStore8(struct ARMCore* cpu, uint32_t address, int8_t value, int* cycleCo
 		}
 		if (memory->hw.devices & HW_EREADER && (address & 0xE00FF80) >= 0xE00FF80) {
 			GBACartEReaderWriteFlash(&memory->ereader, address, value);
-		} else if (memory->savedata.type == GBA_SAVEDATA_FLASH512 || memory->savedata.type == GBA_SAVEDATA_FLASH1M) {
+		} else if (memory->savedata.type == GBA_SAVEDATA_FLASH512 || memory->savedata.type == GBA_SAVEDATA_FLASH1M || memory->savedata.type == GBA_SAVEDATA_FLASH4M) {
 			GBASavedataWriteFlash(&memory->savedata, address, value);
 		} else if (memory->savedata.type == GBA_SAVEDATA_SRAM) {
 			if (memory->unl.type) {
@@ -1224,8 +1225,8 @@ void GBAPatch32(struct ARMCore* cpu, uint32_t address, int32_t value, int32_t* o
 
 	switch (address >> BASE_OFFSET) {
 	case GBA_REGION_EWRAM:
-		LOAD_32(oldValue, address & (GBA_SIZE_EWRAM - 4), memory->wram);
-		STORE_32(value, address & (GBA_SIZE_EWRAM - 4), memory->wram);
+		LOAD_32(oldValue, address & (memory->wramSize - 4), memory->wram);
+		STORE_32(value, address & (memory->wramSize - 4), memory->wram);
 		break;
 	case GBA_REGION_IWRAM:
 		LOAD_32(oldValue, address & (GBA_SIZE_IWRAM - 4), memory->iwram);
@@ -1266,12 +1267,12 @@ void GBAPatch32(struct ARMCore* cpu, uint32_t address, int32_t value, int32_t* o
 	case GBA_REGION_ROM2:
 	case GBA_REGION_ROM2_EX:
 		_pristineCow(gba);
-		if ((address & (GBA_SIZE_ROM0 - 4)) >= gba->memory.romSize) {
-			gba->memory.romSize = (address & (GBA_SIZE_ROM0 - 4)) + 4;
+		if ((address & (GBAROMAddressMask(memory) - 3)) >= gba->memory.romSize) {
+			gba->memory.romSize = (address & (GBAROMAddressMask(memory) - 3)) + 4;
 			gba->memory.romMask = toPow2(gba->memory.romSize) - 1;
 		}
-		LOAD_32(oldValue, address & (GBA_SIZE_ROM0 - 4), gba->memory.rom);
-		STORE_32(value, address & (GBA_SIZE_ROM0 - 4), gba->memory.rom);
+		LOAD_32(oldValue, address & (GBAROMAddressMask(memory) - 3), gba->memory.rom);
+		STORE_32(value, address & (GBAROMAddressMask(memory) - 3), gba->memory.rom);
 		break;
 	case GBA_REGION_SRAM:
 	case GBA_REGION_SRAM_MIRROR:
@@ -1298,8 +1299,8 @@ void GBAPatch16(struct ARMCore* cpu, uint32_t address, int16_t value, int16_t* o
 
 	switch (address >> BASE_OFFSET) {
 	case GBA_REGION_EWRAM:
-		LOAD_16(oldValue, address & (GBA_SIZE_EWRAM - 2), memory->wram);
-		STORE_16(value, address & (GBA_SIZE_EWRAM - 2), memory->wram);
+		LOAD_16(oldValue, address & (memory->wramSize - 2), memory->wram);
+		STORE_16(value, address & (memory->wramSize - 2), memory->wram);
 		break;
 	case GBA_REGION_IWRAM:
 		LOAD_16(oldValue, address & (GBA_SIZE_IWRAM - 2), memory->iwram);
@@ -1336,12 +1337,12 @@ void GBAPatch16(struct ARMCore* cpu, uint32_t address, int16_t value, int16_t* o
 	case GBA_REGION_ROM2:
 	case GBA_REGION_ROM2_EX:
 		_pristineCow(gba);
-		if ((address & (GBA_SIZE_ROM0 - 2)) >= gba->memory.romSize) {
-			gba->memory.romSize = (address & (GBA_SIZE_ROM0 - 2)) + 2;
+		if ((address & (GBAROMAddressMask(memory) - 1)) >= gba->memory.romSize) {
+			gba->memory.romSize = (address & (GBAROMAddressMask(memory) - 1)) + 2;
 			gba->memory.romMask = toPow2(gba->memory.romSize) - 1;
 		}
-		LOAD_16(oldValue, address & (GBA_SIZE_ROM0 - 2), gba->memory.rom);
-		STORE_16(value, address & (GBA_SIZE_ROM0 - 2), gba->memory.rom);
+		LOAD_16(oldValue, address & (GBAROMAddressMask(memory) - 1), gba->memory.rom);
+		STORE_16(value, address & (GBAROMAddressMask(memory) - 1), gba->memory.rom);
 		break;
 	case GBA_REGION_SRAM:
 	case GBA_REGION_SRAM_MIRROR:
@@ -1380,8 +1381,8 @@ void GBAPatch8(struct ARMCore* cpu, uint32_t address, int8_t value, int8_t* old)
 
 	switch (address >> BASE_OFFSET) {
 	case GBA_REGION_EWRAM:
-		oldValue = ((int8_t*) memory->wram)[address & (GBA_SIZE_EWRAM - 1)];
-		((int8_t*) memory->wram)[address & (GBA_SIZE_EWRAM - 1)] = value;
+		oldValue = ((int8_t*) memory->wram)[address & (memory->wramSize - 1)];
+		((int8_t*) memory->wram)[address & (memory->wramSize - 1)] = value;
 		break;
 	case GBA_REGION_IWRAM:
 		oldValue = ((int8_t*) memory->iwram)[address & (GBA_SIZE_IWRAM - 1)];
@@ -1422,12 +1423,12 @@ void GBAPatch8(struct ARMCore* cpu, uint32_t address, int8_t value, int8_t* old)
 	case GBA_REGION_ROM2:
 	case GBA_REGION_ROM2_EX:
 		_pristineCow(gba);
-		if ((address & (GBA_SIZE_ROM0 - 1)) >= gba->memory.romSize) {
-			gba->memory.romSize = (address & (GBA_SIZE_ROM0 - 2)) + 2;
+		if ((address & GBAROMAddressMask(memory)) >= gba->memory.romSize) {
+			gba->memory.romSize = (address & (GBAROMAddressMask(memory) - 1)) + 2;
 			gba->memory.romMask = toPow2(gba->memory.romSize) - 1;
 		}
-		oldValue = ((int8_t*) memory->rom)[address & (GBA_SIZE_ROM0 - 1)];
-		((int8_t*) memory->rom)[address & (GBA_SIZE_ROM0 - 1)] = value;
+		oldValue = ((int8_t*) memory->rom)[address & GBAROMAddressMask(memory)];
+		((int8_t*) memory->rom)[address & GBAROMAddressMask(memory)] = value;
 		break;
 	case GBA_REGION_SRAM:
 	case GBA_REGION_SRAM_MIRROR:
@@ -1902,9 +1903,9 @@ void _pristineCow(struct GBA* gba) {
 		return;
 	}
 #if !defined(FIXED_ROM_BUFFER) && !defined(__wii__)
-	void* newRom = anonymousMemoryMap(GBA_SIZE_ROM0);
+	void* newRom = anonymousMemoryMap(GBAROMAddressMask(&gba->memory) + 1);
 	memcpy(newRom, gba->memory.rom, gba->memory.romSize);
-	memset(((uint8_t*) newRom) + gba->memory.romSize, 0xFF, GBA_SIZE_ROM0 - gba->memory.romSize);
+	memset(((uint8_t*) newRom) + gba->memory.romSize, 0xFF, GBAROMAddressMask(&gba->memory) + 1 - gba->memory.romSize);
 	if (gba->cpu->memory.activeRegion == gba->memory.rom) {
 		gba->cpu->memory.activeRegion = newRom;
 	}
@@ -1950,7 +1951,7 @@ static void _agbPrintStore(struct GBA* gba, uint32_t address, int16_t value) {
 	}
 	if (memory->romSize == GBA_SIZE_ROM0) {
 		_pristineCow(gba);
-		STORE_16(value, address & (GBA_SIZE_ROM0 - 2), memory->rom);
+		STORE_16(value, address & (GBAROMAddressMask(memory) - 1), memory->rom);
 	} else if (memory->agbPrintCtx.bank == 0xFD && memory->romSize >= GBA_SIZE_ROM0 / 2) {
 		_pristineCow(gba);
 		STORE_16(value, address & (GBA_SIZE_ROM0 / 2 - 2), memory->rom);

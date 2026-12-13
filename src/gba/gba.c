@@ -147,7 +147,7 @@ void GBAUnloadROM(struct GBA* gba) {
 			gba->yankedRomSize = 0;
 		}
 #ifndef FIXED_ROM_BUFFER
-		mappedMemoryFree(gba->memory.rom, GBA_SIZE_ROM0);
+		mappedMemoryFree(gba->memory.rom, GBAROMAddressMask(&gba->memory) + 1);
 #endif
 	}
 
@@ -444,10 +444,16 @@ bool GBALoadROM(struct GBA* gba, struct VFile* vf) {
 			gba->memory.rom = anonymousMemoryMap(GBA_SIZE_ROM0);
 #endif
 		} else {
-			gba->memory.rom = vf->map(vf, GBA_SIZE_ROM0, MAP_READ);
-			gba->memory.romSize = GBA_SIZE_ROM0;
+			size_t romSize = GBA_SIZE_ROM0;
+#ifndef FIXED_ROM_BUFFER
+			if (gba->pristineRomSize <= GBA_SIZE_ROM_EXTENDED) {
+				romSize = gba->pristineRomSize;
+			}
+#endif
+			gba->memory.rom = vf->map(vf, romSize, MAP_READ);
+			gba->memory.romSize = romSize;
 		}
-		gba->pristineRomSize = GBA_SIZE_ROM0;
+		gba->pristineRomSize = ident == 'M' ? GBA_SIZE_ROM0 : gba->memory.romSize;
 	} else if (gba->pristineRomSize == 0x00100000) {
 		// 1 MiB ROMs (e.g. Classic NES) all appear as 4x mirrored, but not more
 		gba->isPristine = false;
@@ -473,15 +479,24 @@ bool GBALoadROM(struct GBA* gba, struct VFile* vf) {
 	gba->yankedRomSize = 0;
 	gba->memory.romMask = toPow2(gba->memory.romSize) - 1;
 	gba->romCrc32 = doCrc32(gba->memory.rom, gba->pristineRomSize);
+	// The core selects expanded EWRAM from configuration on reset.
+	gba->memory.wramSize = GBA_SIZE_EWRAM;
 	if (popcount32(gba->memory.romSize) != 1) {
 		// This ROM is either a bad dump or homebrew. Emulate flash cart behavior.
 #ifndef FIXED_ROM_BUFFER
-		void* newRom = anonymousMemoryMap(GBA_SIZE_ROM0);
+		size_t romSize = GBAROMAddressMask(&gba->memory) + 1;
+		void* newRom = anonymousMemoryMap(romSize);
+		if (!newRom) {
+			GBAUnloadROM(gba);
+			return false;
+		}
 		memcpy(newRom, gba->memory.rom, gba->pristineRomSize);
+		memset((uint8_t*) newRom + gba->pristineRomSize, 0xFF, romSize - gba->pristineRomSize);
+		vf->unmap(vf, gba->memory.rom, gba->pristineRomSize);
 		gba->memory.rom = newRom;
 #endif
-		gba->memory.romSize = GBA_SIZE_ROM0;
-		gba->memory.romMask = GBA_SIZE_ROM0 - 1;
+		gba->memory.romSize = GBAROMAddressMask(&gba->memory) + 1;
+		gba->memory.romMask = gba->memory.romSize - 1;
 		gba->isPristine = false;
 	}
 	if (gba->cpu && gba->memory.activeRegion >= GBA_REGION_ROM0) {
@@ -553,12 +568,24 @@ void GBALoadBIOS(struct GBA* gba, struct VFile* vf) {
 
 void GBAApplyPatch(struct GBA* gba, struct Patch* patch) {
 	size_t patchedSize = patch->outputSize(patch, gba->memory.romSize);
-	if (!patchedSize || patchedSize > GBA_SIZE_ROM0) {
+#ifdef FIXED_ROM_BUFFER
+	const size_t maxRomSize = GBA_SIZE_ROM0;
+#else
+	const size_t maxRomSize = GBA_SIZE_ROM_EXTENDED;
+#endif
+	if (!patchedSize || patchedSize > maxRomSize) {
 		return;
 	}
-	void* newRom = anonymousMemoryMap(GBA_SIZE_ROM0);
+	size_t allocationSize = GBA_SIZE_ROM0;
+	if (patchedSize > GBA_SIZE_ROM0) {
+		allocationSize = GBA_SIZE_ROM_EXTENDED;
+	}
+	void* newRom = anonymousMemoryMap(allocationSize);
+	if (!newRom) {
+		return;
+	}
 	if (!patch->applyPatch(patch, gba->memory.rom, gba->pristineRomSize, newRom, patchedSize)) {
-		mappedMemoryFree(newRom, GBA_SIZE_ROM0);
+		mappedMemoryFree(newRom, allocationSize);
 		return;
 	}
 	if (gba->memory.rom) {

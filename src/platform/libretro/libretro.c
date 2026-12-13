@@ -1221,7 +1221,13 @@ static void _doDeferredSetup(void) {
 	// On the off-hand chance that a core actually expects its buffers to be populated when
 	// you actually first get them, you're out of luck without workarounds. Yup, seriously.
 	// Here's that workaround, but really the API needs to be thrown out and rewritten.
-	struct VFile* save = VFileFromMemory(savedata, GBA_SIZE_FLASH1M);
+	size_t capacity = GBA_SIZE_FLASH1M;
+#ifdef M_CORE_GBA
+	if (core->platform(core) == mPLATFORM_GBA && ((struct GBA*) core->board)->memory.romSize == GBA_SIZE_ROM_EXTENDED) {
+		capacity = GBA_SIZE_FLASH4M;
+	}
+#endif
+	struct VFile* save = VFileFromMemory(savedata, capacity);
 
 	/* need to defer resetting the core on start so drivers are initialized */
 	core->reset(core);
@@ -1694,6 +1700,7 @@ static void _setupMaps(struct mCore* core) {
 		struct retro_memory_descriptor descs[11];
 		struct retro_memory_map mmaps;
 		size_t romSize = gba->memory.romSize + (gba->memory.romSize & 1);
+		size_t bankSize = romSize > GBA_SIZE_ROM0 ? GBA_SIZE_ROM0 : romSize;
 
 		memset(descs, 0, sizeof(descs));
 		size_t savedataSize = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
@@ -1708,7 +1715,7 @@ static void _setupMaps(struct mCore* core) {
 		/* Map working RAM */
 		descs[1].ptr = gba->memory.wram;
 		descs[1].start = GBA_BASE_EWRAM;
-		descs[1].len = GBA_SIZE_EWRAM;
+		descs[1].len = gba->memory.wramSize;
 		descs[1].select = 0xFF000000;
 		descs[1].flags = RETRO_MEMDESC_SYSTEM_RAM; // Allow RetroArch to access this memory for cheats
 
@@ -1721,17 +1728,18 @@ static void _setupMaps(struct mCore* core) {
 		/* Map ROM */
 		descs[3].ptr = gba->memory.rom;
 		descs[3].start = GBA_BASE_ROM0;
-		descs[3].len = romSize;
+		descs[3].len = bankSize;
 		descs[3].flags = RETRO_MEMDESC_CONST;
 
 		descs[4].ptr = gba->memory.rom;
 		descs[4].start = GBA_BASE_ROM1;
-		descs[4].len = romSize;
+		descs[4].offset = romSize > GBA_SIZE_ROM0 ? GBA_SIZE_ROM0 : 0;
+		descs[4].len = romSize - descs[4].offset;
 		descs[4].flags = RETRO_MEMDESC_CONST;
 
 		descs[5].ptr = gba->memory.rom;
 		descs[5].start = GBA_BASE_ROM2;
-		descs[5].len = romSize;
+		descs[5].len = bankSize;
 		descs[5].flags = RETRO_MEMDESC_CONST;
 
 		/* Map BIOS */
@@ -2000,8 +2008,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	core->setPeripheral(core, mPERIPH_RUMBLE, &rumble);
 	core->setPeripheral(core, mPERIPH_ROTATION, &rotation);
 
-	savedata = anonymousMemoryMap(GBA_SIZE_FLASH1M);
-	memset(savedata, 0xFF, GBA_SIZE_FLASH1M);
+	savedata = anonymousMemoryMap(GBA_SIZE_FLASH4M);
+	memset(savedata, 0xFF, GBA_SIZE_FLASH4M);
 
 	_reloadSettings();
 	core->loadROM(core, rom);
@@ -2078,7 +2086,7 @@ void retro_unload_game(void) {
 	core->deinit(core);
 	mappedMemoryFree(data, dataSize);
 	data = 0;
-	mappedMemoryFree(savedata, GBA_SIZE_FLASH1M);
+	mappedMemoryFree(savedata, GBA_SIZE_FLASH4M);
 	savedata = 0;
 }
 
@@ -2406,7 +2414,7 @@ size_t retro_get_memory_size(unsigned id) {
 		case mPLATFORM_GBA:
 			switch (((struct GBA*) core->board)->memory.savedata.type) {
 			case GBA_SAVEDATA_AUTODETECT:
-				return GBA_SIZE_FLASH1M;
+				return ((struct GBA*) core->board)->pristineRomSize == GBA_SIZE_ROM_EXTENDED ? GBA_SIZE_FLASH4M : GBA_SIZE_FLASH1M;
 			default:
 				return GBASavedataSize(&((struct GBA*) core->board)->memory.savedata);
 			}

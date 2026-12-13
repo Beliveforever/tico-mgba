@@ -86,6 +86,9 @@ void GBASavedataDeinit(struct GBASavedata* savedata) {
 		case GBA_SAVEDATA_FLASH512:
 			mappedMemoryFree(savedata->data, GBA_SIZE_FLASH512);
 			break;
+		case GBA_SAVEDATA_FLASH4M:
+			mappedMemoryFree(savedata->data, GBA_SIZE_FLASH4M);
+			break;
 		case GBA_SAVEDATA_FLASH1M:
 			mappedMemoryFree(savedata->data, GBA_SIZE_FLASH1M);
 			break;
@@ -143,6 +146,8 @@ bool GBASavedataClone(struct GBASavedata* savedata, struct VFile* out) {
 			return out->write(out, savedata->data, GBA_SIZE_SRAM512) == GBA_SIZE_SRAM512;
 		case GBA_SAVEDATA_FLASH512:
 			return out->write(out, savedata->data, GBA_SIZE_FLASH512) == GBA_SIZE_FLASH512;
+		case GBA_SAVEDATA_FLASH4M:
+			return out->write(out, savedata->data, GBA_SIZE_FLASH4M) == GBA_SIZE_FLASH4M;
 		case GBA_SAVEDATA_FLASH1M:
 			return out->write(out, savedata->data, GBA_SIZE_FLASH1M) == GBA_SIZE_FLASH1M;
 		case GBA_SAVEDATA_EEPROM:
@@ -176,6 +181,8 @@ size_t GBASavedataSize(const struct GBASavedata* savedata) {
 		return GBA_SIZE_FLASH512;
 	case GBA_SAVEDATA_FLASH1M:
 		return GBA_SIZE_FLASH1M;
+	case GBA_SAVEDATA_FLASH4M:
+		return GBA_SIZE_FLASH4M;
 	case GBA_SAVEDATA_EEPROM:
 		return GBA_SIZE_EEPROM;
 	case GBA_SAVEDATA_EEPROM512:
@@ -241,6 +248,7 @@ void GBASavedataForceType(struct GBASavedata* savedata, enum GBASavedataType typ
 	switch (type) {
 	case GBA_SAVEDATA_FLASH512:
 	case GBA_SAVEDATA_FLASH1M:
+	case GBA_SAVEDATA_FLASH4M:
 		savedata->type = type;
 		GBASavedataInitFlash(savedata);
 		return;
@@ -268,18 +276,20 @@ void GBASavedataInitFlash(struct GBASavedata* savedata) {
 	if (savedata->type == GBA_SAVEDATA_AUTODETECT) {
 		savedata->type = GBA_SAVEDATA_FLASH512;
 	}
-	if (savedata->type != GBA_SAVEDATA_FLASH512 && savedata->type != GBA_SAVEDATA_FLASH1M) {
+	if (savedata->type != GBA_SAVEDATA_FLASH512 && savedata->type != GBA_SAVEDATA_FLASH1M && savedata->type != GBA_SAVEDATA_FLASH4M) {
 		mLOG(GBA_SAVE, WARN, "Can't re-initialize savedata");
 		return;
 	}
 	int32_t flashSize = GBA_SIZE_FLASH512;
 	if (savedata->type == GBA_SAVEDATA_FLASH1M) {
 		flashSize = GBA_SIZE_FLASH1M;
+	} else if (savedata->type == GBA_SAVEDATA_FLASH4M) {
+		flashSize = GBA_SIZE_FLASH4M;
 	}
 	off_t end;
 	if (!savedata->vf) {
 		end = 0;
-		savedata->data = anonymousMemoryMap(GBA_SIZE_FLASH1M);
+		savedata->data = anonymousMemoryMap(savedata->type == GBA_SAVEDATA_FLASH4M ? GBA_SIZE_FLASH4M : GBA_SIZE_FLASH1M);
 	} else {
 		end = savedata->vf->size(savedata->vf);
 		if (end < flashSize) {
@@ -289,7 +299,7 @@ void GBASavedataInitFlash(struct GBASavedata* savedata) {
 	}
 
 	savedata->currentBank = savedata->data;
-	if (end < GBA_SIZE_FLASH512) {
+	if (end < flashSize) {
 		memset(&savedata->data[end], 0xFF, flashSize - end);
 	}
 
@@ -380,7 +390,7 @@ uint8_t GBASavedataReadFlash(struct GBASavedata* savedata, uint16_t address) {
 			if (address < 2) {
 				return FLASH_PANASONIC_MN63F805MNP >> (address * 8);
 			}
-		} else if (savedata->type == GBA_SAVEDATA_FLASH1M) {
+		} else if (savedata->type == GBA_SAVEDATA_FLASH1M || savedata->type == GBA_SAVEDATA_FLASH4M) {
 			if (address < 2) {
 				return FLASH_SANYO_LE26FV10N1TS >> (address * 8);
 			}
@@ -407,7 +417,7 @@ void GBASavedataWriteFlash(struct GBASavedata* savedata, uint16_t address, uint8
 			mTimingSchedule(&savedata->p->timing, &savedata->dust, FLASH_PROGRAM_CYCLES);
 			break;
 		case FLASH_COMMAND_SWITCH_BANK:
-			if (address == 0 && value < 2) {
+			if (address == 0 && value < (savedata->type == GBA_SAVEDATA_FLASH4M ? 8 : 2)) {
 				_flashSwitchBank(savedata, value);
 			} else {
 				mLOG(GBA_SAVE, GAME_ERROR, "Bad flash bank switch");
@@ -620,8 +630,8 @@ void GBASavedataRTCWrite(struct GBASavedata* savedata) {
 	int bank = 0;
 	if ((savedata->vf->size(savedata->vf) & 0xFF) != sizeof(buffer)) {
 		// Writing past the end of the file can invalidate the file mapping
-		if (savedata->type == GBA_SAVEDATA_FLASH1M) {
-			bank = savedata->currentBank == &savedata->data[0x10000];
+		if (savedata->type == GBA_SAVEDATA_FLASH1M || savedata->type == GBA_SAVEDATA_FLASH4M) {
+			bank = (savedata->currentBank - savedata->data) >> 16;
 		}
 		savedata->vf->unmap(savedata->vf, savedata->data, size);
 		savedata->data = NULL;
@@ -629,7 +639,7 @@ void GBASavedataRTCWrite(struct GBASavedata* savedata) {
 	savedata->vf->write(savedata->vf, &buffer, sizeof(buffer));
 	if (!savedata->data) {
 		savedata->data = savedata->vf->map(savedata->vf, size, MAP_WRITE);
-		if (savedata->type == GBA_SAVEDATA_FLASH1M) {
+		if (savedata->type == GBA_SAVEDATA_FLASH1M || savedata->type == GBA_SAVEDATA_FLASH4M) {
 			savedata->currentBank = &savedata->data[bank << 16];
 		} else if (savedata->type == GBA_SAVEDATA_FLASH512) {
 			savedata->currentBank = savedata->data;
@@ -717,7 +727,11 @@ void GBASavedataSerialize(const struct GBASavedata* savedata, struct GBASerializ
 	state->savedata.command = savedata->command;
 	GBASerializedSavedataFlags flags = 0;
 	flags = GBASerializedSavedataFlagsSetFlashState(flags, savedata->flashState);
-	flags = GBASerializedSavedataFlagsTestFillFlashBank(flags, savedata->currentBank == &savedata->data[0x10000]);
+	if (savedata->type == GBA_SAVEDATA_FLASH1M || savedata->type == GBA_SAVEDATA_FLASH4M) {
+		unsigned bank = (savedata->currentBank - savedata->data) >> 16;
+		flags = GBASerializedSavedataFlagsTestFillFlashBank(flags, bank & 1);
+		flags = GBASerializedSavedataFlagsSetFlashBankHigh(flags, bank >> 1);
+	}
 
 	if (mTimingIsScheduled(&savedata->p->timing, &savedata->dust)) {
 		STORE_32(savedata->dust.when - mTimingCurrentTime(&savedata->p->timing), 0, &state->savedata.settlingDust);
@@ -745,8 +759,12 @@ void GBASavedataDeserialize(struct GBASavedata* savedata, const struct GBASerial
 	LOAD_32(savedata->writeAddress, 0, &state->savedata.writeAddress);
 	LOAD_16(savedata->settling, 0, &state->savedata.settlingSector);
 
-	if (savedata->type == GBA_SAVEDATA_FLASH1M) {
-		_flashSwitchBank(savedata, GBASerializedSavedataFlagsGetFlashBank(flags));
+	if (savedata->type == GBA_SAVEDATA_FLASH1M || savedata->type == GBA_SAVEDATA_FLASH4M) {
+		unsigned bank = GBASerializedSavedataFlagsGetFlashBank(flags);
+		if (savedata->type == GBA_SAVEDATA_FLASH4M) {
+			bank |= GBASerializedSavedataFlagsGetFlashBankHigh(flags) << 1;
+		}
+		_flashSwitchBank(savedata, bank);
 	}
 
 	if (GBASerializedSavedataFlagsIsDustSettling(flags)) {
@@ -782,6 +800,9 @@ void _flashErase(struct GBASavedata* savedata) {
 	size_t size = GBA_SIZE_FLASH512;
 	if (savedata->type == GBA_SAVEDATA_FLASH1M) {
 		size = GBA_SIZE_FLASH1M;
+	}
+	if (savedata->type == GBA_SAVEDATA_FLASH4M) {
+		size = GBA_SIZE_FLASH4M;
 	}
 	memset(savedata->data, 0xFF, size);
 }

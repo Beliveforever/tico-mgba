@@ -58,18 +58,21 @@ enum GBAMemoryBase {
 
 enum {
 	GBA_SIZE_BIOS = 0x00004000,
+	GBA_SIZE_EWRAM_EXTENDED = 0x00080000,
 	GBA_SIZE_EWRAM = 0x00040000,
 	GBA_SIZE_IWRAM = 0x00008000,
 	GBA_SIZE_IO = 0x00000400,
 	GBA_SIZE_PALETTE_RAM = 0x00000400,
 	GBA_SIZE_VRAM = 0x00018000,
 	GBA_SIZE_OAM = 0x00000400,
+	GBA_SIZE_ROM_EXTENDED = 0x04000000,
 	GBA_SIZE_ROM0 = 0x02000000,
 	GBA_SIZE_ROM1 = 0x02000000,
 	GBA_SIZE_ROM2 = 0x02000000,
 	GBA_SIZE_SRAM = 0x00008000,
 	GBA_SIZE_SRAM512 = 0x00010000,
 	GBA_SIZE_FLASH512 = 0x00010000,
+	GBA_SIZE_FLASH4M = 0x00080000,
 	GBA_SIZE_FLASH1M = 0x00020000,
 	GBA_SIZE_EEPROM = 0x00002000,
 	GBA_SIZE_EEPROM512 = 0x00000200,
@@ -112,6 +115,7 @@ struct GBAMemory {
 	struct GBAUnlCart unl;
 	struct GBACartEReader ereader;
 	size_t romSize;
+	size_t wramSize;
 	uint32_t romMask;
 	uint16_t romID;
 	int fullBios;
@@ -138,6 +142,11 @@ struct GBAMemory {
 	uint32_t agbPrintFuncBackup;
 	uint16_t* agbPrintBufferBackup;
 };
+// Only expanded cartridges decode the extra address bit in waitstate 1.
+static inline uint32_t GBAROMAddressMask(const struct GBAMemory* memory) {
+	return memory->romMask | (GBA_SIZE_ROM0 - 1);
+}
+
 
 struct GBA;
 void GBAMemoryInit(struct GBA* gba);

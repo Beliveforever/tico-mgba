@@ -197,6 +197,9 @@ struct mVideoLogContext;
 
 struct GBACore {
 	struct mCore d;
+	bool memorySettingsApplied;
+	bool expandedMemory;
+	enum GBASavedataType saveType;
 	struct GBAVideoRenderer dummyRenderer;
 	struct GBAVideoSoftwareRenderer renderer;
 #ifdef BUILD_GLES3
@@ -271,6 +274,7 @@ static bool _GBACoreInit(struct mCore* core) {
 #endif
 	gbacore->nMemoryBlocks = 0;
 	gbacore->memoryBlockType = -2;
+	gbacore->memorySettingsApplied = false;
 
 	GBACreate(gba);
 	// TODO: Restore cheats
@@ -386,6 +390,8 @@ static void _GBACoreLoadConfig(struct mCore* core, const struct mCoreConfig* con
 
 	mCoreConfigCopyValue(&core->config, config, "allowOpposingDirections");
 	mCoreConfigCopyValue(&core->config, config, "gba.bios");
+	mCoreConfigCopyValue(&core->config, config, "gba.saveType");
+	mCoreConfigCopyValue(&core->config, config, "gba.rom64Special512");
 	mCoreConfigCopyValue(&core->config, config, "gba.forceGbp");
 	mCoreConfigCopyValue(&core->config, config, "vbaBugCompat");
 
@@ -621,6 +627,7 @@ static void _GBACoreSetAVStream(struct mCore* core, struct mAVStream* stream) {
 }
 
 static bool _GBACoreLoadROM(struct mCore* core, struct VFile* vf) {
+	((struct GBACore*) core)->memorySettingsApplied = false;
 	struct GBACore* gbacore = (struct GBACore*) core;
 #ifdef USE_ELF
 	struct ELF* elf = ELFOpen(vf);
@@ -784,10 +791,27 @@ static void _GBACoreReset(struct mCore* core) {
 	if (!forceGbp) {
 		gba->memory.hw.devices &= ~HW_GB_PLAYER_DETECTION;
 	}
+	if (!gbacore->memorySettingsApplied) {
+		bool rom64Special512 = true;
+		mCoreConfigGetBoolValue(&core->config, "gba.rom64Special512", &rom64Special512);
+		gbacore->expandedMemory = rom64Special512 && gba->pristineRomSize == GBA_SIZE_ROM_EXTENDED
+		                       && gba->memory.romSize == GBA_SIZE_ROM_EXTENDED;
+		gba->memory.wramSize = gbacore->expandedMemory ? GBA_SIZE_EWRAM_EXTENDED : GBA_SIZE_EWRAM;
+		int saveType = GBA_SAVEDATA_AUTODETECT;
+		mCoreConfigGetIntValue(&core->config, "gba.saveType", &saveType);
+		gbacore->saveType = saveType >= GBA_SAVEDATA_FORCE_NONE && saveType <= GBA_SAVEDATA_FLASH4M
+		                 ? saveType : GBA_SAVEDATA_AUTODETECT;
+		gbacore->memorySettingsApplied = true;
+	}
 	if (gbacore->hasOverride) {
 		GBAOverrideApply(gba, &gbacore->override);
 	} else {
 		GBAOverrideApplyDefaults(gba, gbacore->overrides);
+	}
+	if (gbacore->saveType != GBA_SAVEDATA_AUTODETECT) {
+		GBASavedataForceType(&gba->memory.savedata, gbacore->saveType);
+	} else if (gbacore->expandedMemory) {
+		GBASavedataForceType(&gba->memory.savedata, GBA_SAVEDATA_FLASH4M);
 	}
 	if (forceGbp) {
 		gba->memory.hw.devices |= HW_GB_PLAYER_DETECTION;
@@ -875,16 +899,46 @@ static void _GBACoreStep(struct mCore* core) {
 }
 
 static size_t _GBACoreStateSize(struct mCore* core) {
-	UNUSED(core);
-	return sizeof(struct GBASerializedState);
+	const struct GBA* gba = core->board;
+	return sizeof(struct GBASerializedState) + gba->memory.wramSize - GBA_SIZE_EWRAM;
 }
 
 static bool _GBACoreLoadState(struct mCore* core, const void* state) {
-	return GBADeserialize(core->board, state);
+	struct GBA* gba = core->board;
+	if (gba->memory.wramSize == GBA_SIZE_EWRAM) {
+		return GBADeserialize(gba, state);
+	}
+	// Expanded EWRAM states have a distinct magic; old states lost the upper RAM.
+	uint32_t magic;
+	LOAD_32(magic, 0, state);
+	if (magic != GBA_EXTENDED_SAVESTATE_MAGIC) {
+		return false;
+	}
+	struct GBASerializedState* base = malloc(sizeof(*base));
+	if (!base) {
+		return false;
+	}
+	memcpy(base, state, sizeof(*base));
+	STORE_32(GBASavestateMagic + GBASavestateVersion, 0, &base->versionMagic);
+	bool success = GBADeserialize(gba, base);
+	free(base);
+	if (success) {
+		memcpy((uint8_t*) gba->memory.wram + GBA_SIZE_EWRAM,
+		       (const uint8_t*) state + sizeof(struct GBASerializedState),
+		       gba->memory.wramSize - GBA_SIZE_EWRAM);
+	}
+	return success;
 }
 
 static bool _GBACoreSaveState(struct mCore* core, void* state) {
 	GBASerialize(core->board, state);
+	struct GBA* gba = core->board;
+	if (gba->memory.wramSize > GBA_SIZE_EWRAM) {
+		STORE_32(GBA_EXTENDED_SAVESTATE_MAGIC, 0, state);
+		memcpy((uint8_t*) state + sizeof(struct GBASerializedState),
+		       (const uint8_t*) gba->memory.wram + GBA_SIZE_EWRAM,
+		       gba->memory.wramSize - GBA_SIZE_EWRAM);
+	}
 	return true;
 }
 
@@ -1126,6 +1180,7 @@ size_t _GBACoreListMemoryBlocks(const struct mCore* core, const struct mCoreMemo
 			memcpy(gbacore->memoryBlocks, _GBAMemoryBlocksFlash512, sizeof(_GBAMemoryBlocksFlash512));
 			gbacore->nMemoryBlocks = sizeof(_GBAMemoryBlocksFlash512) / sizeof(*_GBAMemoryBlocksFlash512);
 			break;
+		case GBA_SAVEDATA_FLASH4M:
 		case GBA_SAVEDATA_FLASH1M:
 			memcpy(gbacore->memoryBlocks, _GBAMemoryBlocksFlash1M, sizeof(_GBAMemoryBlocksFlash1M));
 			gbacore->nMemoryBlocks = sizeof(_GBAMemoryBlocksFlash1M) / sizeof(*_GBAMemoryBlocksFlash1M);
@@ -1146,6 +1201,14 @@ size_t _GBACoreListMemoryBlocks(const struct mCore* core, const struct mCoreMemo
 
 		size_t i;
 		for (i = 0; i < gbacore->nMemoryBlocks; ++i) {
+			struct mCoreMemoryBlock* block = &gbacore->memoryBlocks[i];
+			if (block->id == GBA_REGION_EWRAM) {
+				block->size = gba->memory.wramSize;
+				block->end = block->start + block->size;
+			} else if (block->id == GBA_REGION_SRAM && gba->memory.savedata.type == GBA_SAVEDATA_FLASH4M) {
+				block->size = GBA_SIZE_FLASH4M;
+				block->maxSegment = 7;
+			}
 			if (gbacore->memoryBlocks[i].id == GBA_REGION_ROM0 || gbacore->memoryBlocks[i].id == GBA_REGION_ROM1 || gbacore->memoryBlocks[i].id == GBA_REGION_ROM2) {
 				gbacore->memoryBlocks[i].size = gba->memory.romSize;
 			}
@@ -1168,7 +1231,7 @@ void* _GBACoreGetMemoryBlock(struct mCore* core, size_t id, size_t* sizeOut) {
 		*sizeOut = GBA_SIZE_BIOS;
 		return gba->memory.bios;
 	case GBA_REGION_EWRAM:
-		*sizeOut = GBA_SIZE_EWRAM;
+		*sizeOut = gba->memory.wramSize;
 		return gba->memory.wram;
 	case GBA_REGION_IWRAM:
 		*sizeOut = GBA_SIZE_IWRAM;
@@ -1188,6 +1251,10 @@ void* _GBACoreGetMemoryBlock(struct mCore* core, size_t id, size_t* sizeOut) {
 		*sizeOut = gba->memory.romSize;
 		return gba->memory.rom;
 	case GBA_REGION_SRAM:
+		if (gba->memory.savedata.type == GBA_SAVEDATA_FLASH4M) {
+			*sizeOut = GBA_SIZE_FLASH512;
+			return gba->memory.savedata.currentBank;
+		}
 		if (gba->memory.savedata.type == GBA_SAVEDATA_FLASH1M) {
 			*sizeOut = GBA_SIZE_FLASH1M;
 			return gba->memory.savedata.currentBank;

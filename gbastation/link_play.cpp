@@ -68,6 +68,7 @@ struct Session {
     std::string message,roomAddress,token,roomId;
     char ip[64]="127.0.0.1";
     int count=2,mySeat=0,mapSeat=0,capture=-1;
+    int seatFocus=0;
     unsigned romHash=0,rate=32768;
     uint64_t frames=0;
     Clock::time_point next=Clock::now();
@@ -331,10 +332,16 @@ void advance(Session& s,const std::vector<SDL_GameController*>& pads,const Audio
     }
     if(!linkFrame(s.cores.get(),held))throw std::runtime_error("GBA 通信线同步失败");
     for(int i=0;i<s.count;++i){
-        std::array<int16_t,8192> samples{};
-        auto n=linkAudio(s.cores.get(),i,samples.data(),4096);
-        if(!i)audio(samples.data(),n,s.rate);
+        std::array<int16_t,2*8192> samples{};
+        auto n=linkAudio(s.cores.get(),i,samples.data(),samples.size()/2);
+        if (!i && n) {
+            // SOUNDBIAS can change the hardware audio clock after boot.
+            const unsigned rate = linkAudioRate(s.cores.get());
+            audio(samples.data(), n, rate ? rate : s.rate);
+        }
         if(s.kind==Kind::Host&&i){
+            // Old clients accept at most 4096 stereo frames per network packet.
+            n=std::min<std::size_t>(n,4096);
             Bytes raw(pixels*2+n*4);memcpy(raw.data(),linkVideo(s.cores.get(),i),pixels*2);
             memcpy(raw.data()+pixels*2,samples.data(),n*4);uLongf len=compressBound(raw.size());
             Bytes encoded(len);
@@ -509,6 +516,27 @@ using namespace layout;
 namespace icon=gbastation::resources::icon;
 
 void entryPage(Session& s,TicoCore& single,const Board& b){
+    auto& nav = *ImGui::GetCurrentContext();
+    auto* window = ImGui::GetCurrentWindow();
+    const char* ids[] = {"seat0","seat1","seat2","local","host","join"};
+    int target = -1;
+    if (nav.NavWindow == window) {
+        for (int i=0; i<6; ++i) {
+            if (nav.NavId != window->GetID(ids[i])) continue;
+            if (i<3) s.seatFocus=i;
+            if (!nav.NavMoveSubmitted) break;
+            switch (nav.NavMoveDir) {
+            case ImGuiDir_Down: target=i<3 ? 3 : i==4 ? 5 : i; break;
+            case ImGuiDir_Up: target=i==3 ? s.seatFocus : i==5 ? 4 : i; break;
+            case ImGuiDir_Left: target=i==5 ? 3 : i==4 ? s.seatFocus : i==1||i==2 ? i-1 : i; break;
+            case ImGuiDir_Right: target=i<2 ? i+1 : i==2 ? 4 : i==3 ? 5 : i; break;
+            default: break;
+            }
+            if (target>=0) ImGui::NavMoveRequestCancel();
+            break;
+        }
+    }
+    auto focus=[&](int index){if(target==index) ImGui::SetKeyboardFocusHere();};
     b.title("多人联机","选择本地或网络方式，与朋友一起游戏");b.badge(15,"尚未连接",false);
     const float w=(b.width-38)/2, left=10, right=left+w+18, y=92;
     for(int i=0;i<2;++i){
@@ -527,14 +555,17 @@ void entryPage(Session& s,TicoCore& single,const Board& b){
     float cw=(w-52)/3;
     for(int i=0;i<3;++i){
         auto r=b.rect(left+18+i*(cw+8),y+115,cw,52);
+        focus(i);
         bool on=s.count==i+2;auto item=b.control(("seat"+std::to_string(i)).c_str(),r,card,on);
         b.center(r,20,std::to_string(i+2)+" 人");if(item.activated)s.count=i+2;
     }
     b.label(left+18,y+179,16,std::to_string(s.count)+" 名玩家 · 每人使用一支手柄",muted);
+    focus(3);
     if(b.action("local",left+18,y+207,w-36,48,"开始本地联机",primary)){s.kind=Kind::Local;s.page=Page::Confirm;}
     for(int i=0;i<2;++i){
         const float rowY=y+89+i*82;
         auto row=b.rect(right+18,rowY,w-36,72);
+        focus(4+i);
         auto item=b.control(i?"join":"host",row);
         auto tile=b.rect(right+32,rowY+14,44,44);
         b.box(tile,card,10);b.center(tile,24,i?"→":"+",accent);

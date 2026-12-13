@@ -56,7 +56,9 @@ struct LinkMachineGroup* linkCreate(unsigned count,const void* rom,size_t size){
         seat->core=core;
         mCoreInitConfig(core,NULL);
         core->setVideoBuffer(core,seat->video,240);
-        core->setAudioBufferSize(core,4096);
+        // At maximum SOUNDBIAS resolution one 59.73 Hz video frame carries
+        // about 4389 stereo frames. Leave room for lockstep overshoot.
+        core->setAudioBufferSize(core,8192);
         struct VFile* cart=VFileMemChunk(rom,size);
         if(!cart)goto fail;
         if(!core->loadROM(core,cart)){cart->close(cart);goto fail;}

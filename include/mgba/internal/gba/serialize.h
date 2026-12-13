@@ -314,7 +314,9 @@ DECL_BIT(GBASerializedMulticartFlags, Locked, 1);
 
 DECL_BITFIELD(GBASerializedSavedataFlags, uint8_t);
 DECL_BITS(GBASerializedSavedataFlags, FlashState, 0, 2);
+#define GBA_EXTENDED_SAVESTATE_MAGIC 0x0101000BU
 DECL_BIT(GBASerializedSavedataFlags, FlashBank, 4);
+DECL_BITS(GBASerializedSavedataFlags, FlashBankHigh, 6, 2);
 DECL_BIT(GBASerializedSavedataFlags, DustSettling, 5);
 
 DECL_BITFIELD(GBASerializedMiscFlags, uint32_t);
