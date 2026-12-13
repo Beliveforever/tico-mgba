@@ -207,9 +207,8 @@ void openPage(Page p){
     if(p==Page::PickMain||p==Page::PickOverlay){
         std::error_code ec;fs::create_directories(shared(),ec);
         std::string error;
-        if(ws.browser.directory().empty()||!ws.browser.open(ws.browser.directory(),error)){
-            if(!ws.browser.open(shared().u8string(),error)&&!ws.browser.open(res::defaultBrowseDirectory(),error))throw std::runtime_error(error);
-        }
+        if(ec||!ws.browser.open(shared().u8string(),error))
+            throw std::runtime_error(ec?ec.message():error);
         ws.resetScroll=ws.focusFile=true;ws.search[0]=0;ws.format=0;
     }
     ws.page=p;ws.focus=true;ws.displayedStack.clear();
@@ -284,6 +283,7 @@ void section(const Board& b,float y,const std::string& title,const std::string& 
 }
 void top(const Board& b,Mode m){
     b.label(6,0,25,"游戏画面效果");
+    b.label(b.width-237,6,16,backend()+"  ·  Slang  (.slangp / .slang)",layout::muted);
     const auto& colors=gbastation::menus::menuPalette();
     const auto track=b.rect(0,43,b.width,48);
     ui::design::panel(b.draw,track,15*b.scale,b.scale,ui::SurfaceKind::Tab,
@@ -438,7 +438,7 @@ void pick(const Board& b,bool append){
         return gbastation::menus::FileStatus{ext(file)+" · "+(ok?backend()+" 兼容":"需要 OpenGL · 当前 "+backend()),ok};
     };
     auto selected=gbastation::menus::filePickerRows(ws.browser,ws.resetScroll,b.scale,woplay_menu::menuFonts(),ready,
-        append?"选择叠加着色器文件":"选择主着色器文件","上一级","此目录没有匹配的着色器文件",button,43,toolbar,visible,status);
+        append?"选择叠加着色器 · Vulkan":"选择主着色器 · Vulkan","上一级","此目录没有匹配的着色器文件",button,43,toolbar,visible,status);
     if(!selected)return;
     if(selected->directory){browseDirectory(selected->path);return;}
     const auto chosen=fs::u8path(selected->path);

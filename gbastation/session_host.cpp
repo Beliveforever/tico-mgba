@@ -4,6 +4,7 @@
 #include "woplay/emulation/display_config.hpp"
 #include "woplay/emulation/game_storage.hpp"
 #include "woplay/emulation/local_profiles.hpp"
+#include "woplay/emulation/play_session.hpp"
 #include "woplay/emulation/core_logging.hpp"
 #include "woplay/emulation/user_storage.hpp"
 #include "woplay/emulation/switch_return_heap.hpp"
@@ -36,9 +37,8 @@ emulation::DisplayConfig displayConfig;
 std::uint64_t displayRevision = 0, shaderRevision = 0;
 std::string shaderPath, overlayFile, previewPath;
 Json previewValues;
-bool loaded = false, counted = false;
-Clock::time_point lastFrame{};
-double elapsed = 0, sessionElapsed = 0;
+bool loaded = false;
+emulation::PlaySession play;
 fs::path legacyState(int index);
 bool present(const fs::path& path);
 
@@ -106,11 +106,7 @@ bool present(const fs::path& path) {
            (!storage.stateWritePath.empty()&&emulation::insideDirectory(path,storage.stateWritePath))) && fs::is_regular_file(fs::symlink_status(path));
 }
 
-void flushStats() {
-    if (!counted || elapsed <= 0) return;
-    emulation::addProfilePlayTime(root, launch->request, elapsed);
-    elapsed = 0;
-}
+
 }
 
 bool active() { return launch.has_value(); }
@@ -154,9 +150,8 @@ bool initialize(int argc, char**) {
     iconPath.clear();
     backgroundPath.clear();
     avatarPath.clear();
-    loaded = counted = false;
-    elapsed = sessionElapsed = 0;
-    lastFrame = {};
+    loaded = false;
+    play = {};
 
 #ifdef __SWITCH__
     root = "sdmc:/WoPlay";
@@ -339,7 +334,7 @@ void renameState(StateGroup group,int slot,const std::string& name) { stateStore
 std::string gameIcon() { return iconPath; }
 std::string gameBackground() { return backgroundPath; }
 std::string playerAvatar() { return avatarPath; }
-std::uint64_t sessionSeconds() { return static_cast<std::uint64_t>(sessionElapsed); }
+std::uint64_t sessionSeconds() { return play.seconds(); }
 
 std::string cheatsFile(const char* extension) {
     if (std::string_view(extension) == ".cheats") {
@@ -579,36 +574,20 @@ std::vector<std::pair<std::string, std::string>> nativeOptions(bool running) {
 
 void beginGame() {
     loaded = launchingGame();
-    lastFrame = {};
+    play.pause();
 }
 
 void frame() {
-    if (!loaded) return;
-    try {
-        if (!counted) {
-            emulation::markProfileGameLoaded(root, launch->request);
-            counted = true;
-        }
-        const auto now = Clock::now();
-        if (lastFrame != Clock::time_point{}) {
-            const auto interval = std::min(.25, std::chrono::duration<double>(now - lastFrame).count());
-            elapsed += interval;
-            sessionElapsed += interval;
-        }
-        lastFrame = now;
-        if (elapsed >= 15.) flushStats();
-    } catch (const std::exception& error) {
-        std::fprintf(stderr, "WoPlay player statistics: %s\n", error.what());
-        loaded = false;
-    }
+    if(loaded)play.frame(root,launch->request);
 }
 
-void pause() { lastFrame = {}; }
+void pause() { play.pause(); }
 
 void finish(const std::string& error) {
     if (!launch) return;
     try {
-        flushStats();
+        play.finish(root,launch->request,error.empty());
+        loaded=false;
         if (!error.empty()) emulation::status(*launch, "failed", 0, 0, error);
 #ifdef __ANDROID__
         std::ofstream(launch->directory / "android-core-complete") << "complete\n";
