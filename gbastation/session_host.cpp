@@ -539,6 +539,10 @@ void chooseDisplayPreset(const std::string& id) {
     else emulation::selectDisplayPreset(core,uuid,id);
     reload();
 }
+void changeCurrentDisplayPreset(const std::string& id,bool remove) {
+    emulation::changeDisplayPreset(core,uuid,id,remove);
+    reload();
+}
 void saveCurrentDisplayPreset(const std::string& name) {
     emulation::saveDisplayPreset(core,uuid,name);
     reload();

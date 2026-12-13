@@ -183,7 +183,7 @@ public:
         }
 
         m_coreSampleRate = SAMPLE_RATE;
-        m_eventAudio=false;
+        m_fastAudio=false;
         m_priming = true;
         m_buffer.Clear();
         m_initialized = false;
@@ -241,7 +241,7 @@ public:
     size_t PushSamples(const int16_t *data, size_t frames)
     {
         if (!m_initialized || !data || !frames) return 0;
-        if (m_fastForward && !m_eventAudio) return frames;
+        if (m_fastForward && !m_fastAudio) return frames;
 
         if (m_coreSampleRate == SAMPLE_RATE) {
             WriteOutput(data, frames);
@@ -288,12 +288,12 @@ public:
 
     /// Enable/disable fast forward
     void SetFastForward(bool ff) {
-        if(!ff&&m_eventAudio){m_eventAudio=false;Flush();}
+        if(!ff&&m_fastAudio){m_fastAudio=false;Flush();}
         m_fastForward=ff;
     }
-    void SetEventAudio(bool supported,bool changed,double sampleRate){
-        if(m_eventAudio!=supported||changed)Flush();
-        m_eventAudio=supported;
+    void SetFastAudio(bool audible,bool changed,double sampleRate){
+        if(m_fastAudio!=audible||changed)Flush();
+        m_fastAudio=audible;
         SetCoreSampleRate(sampleRate);
     }
     bool IsFastForwarding() const { return m_fastForward; }
@@ -379,7 +379,7 @@ private:
     bool m_initialized;
     std::atomic_bool m_paused;
     bool m_fastForward;
-    bool m_eventAudio=false;
+    bool m_fastAudio=false;
     int m_coreSampleRate;
     std::atomic<uint32_t> m_underrunCount{0};
 

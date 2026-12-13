@@ -513,6 +513,10 @@ bool initialize(std::function<void()> settingsChanged) {
             try { woplay_host::chooseDisplayPreset(id); }
             catch (const std::exception& error) { notify(error.what()); }
         };
+        actions.changeDisplayPreset = [](const std::string& id,bool remove) {
+            try { woplay_host::changeCurrentDisplayPreset(id,remove); return true; }
+            catch (const std::exception& error) { notify(error.what()); return false; }
+        };
         actions.saveDisplayPreset = [](const std::string& name) {
             try { woplay_host::saveCurrentDisplayPreset(name); return true; }
             catch (const std::exception& error) { notify(error.what()); return false; }

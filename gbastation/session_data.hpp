@@ -27,6 +27,7 @@ void changeDisplayScope(const std::string& key, bool apply, const std::string& p
 void changeShaderParameter(const std::string& id, const emulation::Json& value);
 void resetShaderParameters();
 void chooseDisplayPreset(const std::string& id);
+void changeCurrentDisplayPreset(const std::string& id,bool remove);
 void saveCurrentDisplayPreset(const std::string& name);
 emulation::Json setting(const std::string& key, bool game);
 bool overrides(const std::string& key);
