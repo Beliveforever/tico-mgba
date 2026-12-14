@@ -4,7 +4,7 @@ woplay_add_session_host(${target} "${HOST}/session_host.cpp" "${HOST}/menu_host.
     "${TICO}/overlay/imgui_overlay.cpp" "${TICO}/overlay/overlay_ui.cpp" "${TICO}/overlay/ra_alerts.cpp" "${TICO}/overlay/tico_config.cpp" "${TICO}/overlay/translation_manager.cpp"
     "${TICO}/deps/SPIRV-Reflect/spirv_reflect.c" "${IMGUI}/backends/imgui_impl_vulkan.cpp")
 if(core_definition STREQUAL "WOPLAY_SNES9X" OR core_definition STREQUAL "WOPLAY_GENESIS")
-    target_sources(${target} PRIVATE "${HOST}/shader_workspace.cpp" "${HOST}/netplay.cpp" "${HOST}/link_room.cpp")
+    target_sources(${target} PRIVATE "${HOST}/shader_workspace.cpp" "${HOST}/netplay.cpp" "${HOST}/local_play.cpp" "${HOST}/link_room.cpp")
 endif()
 if(NOT DEFINED module_descriptor)
     set(module_descriptor "${CMAKE_CURRENT_SOURCE_DIR}/module.json")

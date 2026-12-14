@@ -5,6 +5,10 @@
 #include "saturn_discs.h"
 #endif
 #include "link_play.hpp"
+#if defined(WOPLAY_HOST) && (defined(WOPLAY_SHARED_NETPLAY) || defined(WOPLAY_GBA_LINK))
+#define WOPLAY_LOCAL_PADS
+#include "local_play.hpp"
+#endif
 #ifdef WOPLAY_SHADER_WORKSPACE
 #include "shader_workspace.hpp"
 #include "netplay.hpp"
@@ -460,7 +464,14 @@ bool initialize(std::function<void()> settingsChanged) {
            &&woplay_host::platform()=="md"
 #endif
         )actions.multiplayer=[]{
-            if(running)netplay::open(*running);
+            if(!running)return;
+#ifdef WOPLAY_SNES9X
+            const bool multi=std::string_view(WOPLAY_CORE_ID)=="snes9x" &&
+                woplay_host::option("snes9x_multitap","disabled")=="enabled";
+            localplay::open(multi?5:2,running->UsingMouse());
+#else
+            localplay::open(2,false);
+#endif
         };
 #endif
         actions.resumePolicy = woplay_host::resumePolicy;
@@ -935,8 +946,17 @@ void input(SDL_GameController* pad) {
     auto& io = ImGui::GetIO();
     if (pad) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     else io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+#ifdef WOPLAY_LOCAL_PADS
+    const bool sideways=localplay::single(localplay::style(pad));
+#else
+    constexpr bool sideways=false;
+#endif
     const auto key = [&](ImGuiKey code, SDL_GameControllerButton button, bool alternate = false) {
+#ifdef WOPLAY_LOCAL_PADS
+        io.AddKeyEvent(code, alternate || localplay::button(pad,button));
+#else
         io.AddKeyEvent(code, alternate || (pad && SDL_GameControllerGetButton(pad, button)));
+#endif
     };
     if (menu) {
         const auto axis = [pad](SDL_GameControllerAxis axis) {
@@ -955,7 +975,7 @@ void input(SDL_GameController* pad) {
 #ifdef __SWITCH__
         true;
 #else
-        capture;
+        capture||sideways;
 #endif
     key(ImGuiKey_GamepadFaceDown,nintendo?SDL_CONTROLLER_BUTTON_B:SDL_CONTROLLER_BUTTON_A);
     key(ImGuiKey_GamepadFaceRight,nintendo?SDL_CONTROLLER_BUTTON_A:SDL_CONTROLLER_BUTTON_B);
@@ -974,8 +994,8 @@ void input(SDL_GameController* pad) {
     key(ImGuiKey_GamepadStart,SDL_CONTROLLER_BUTTON_START);
     key(ImGuiKey_GamepadBack,SDL_CONTROLLER_BUTTON_BACK);
     const auto axis=[&](SDL_GameControllerAxis line){return pad?SDL_GameControllerGetAxis(pad,line):0;};
-    io.AddKeyEvent(ImGuiKey_GamepadL2,axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT)>16000);
-    io.AddKeyEvent(ImGuiKey_GamepadR2,axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>16000);
+    io.AddKeyEvent(ImGuiKey_GamepadL2,!sideways&&axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT)>16000);
+    io.AddKeyEvent(ImGuiKey_GamepadR2,!sideways&&axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>16000);
     io.AddKeyEvent(ImGuiKey_GamepadLStickUp,capture&&y<-16000);
     io.AddKeyEvent(ImGuiKey_GamepadLStickDown,capture&&y>16000);
     io.AddKeyEvent(ImGuiKey_GamepadLStickLeft,capture&&x<-16000);

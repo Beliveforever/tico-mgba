@@ -65,7 +65,7 @@ target_include_directories(rcheevos PUBLIC "${ROOT}/rcheevos/include" PRIVATE "$
 target_compile_definitions(rcheevos PUBLIC RC_CLIENT_SUPPORTS_HASH)
 
 set(sources
-    shader_workspace.cpp link_play.cpp link_room.cpp session_host.cpp menu_host.cpp state_store.cpp menu_effects.cpp rewind_hud.cpp
+    shader_workspace.cpp link_play.cpp local_play.cpp link_room.cpp session_host.cpp menu_host.cpp state_store.cpp menu_effects.cpp rewind_hud.cpp
     "${TICO}/TicoMain.cpp" "${TICO}/TicoCore.cpp" "${TICO}/UsbStorage.cpp"
     "${TICO}/TicoVulkan.cpp" "${TICO}/TicoShaderChain.cpp" "${TICO}/TicoSlang.cpp"
     "${TICO}/overlay/imgui_overlay.cpp" "${TICO}/overlay/overlay_ui.cpp" "${TICO}/overlay/ra_alerts.cpp"
