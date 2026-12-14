@@ -1,4 +1,7 @@
 #include "core_identity.hpp"
+#ifdef WOPLAY_PSP_MEMSTICK
+#include "psp_memstick.hpp"
+#endif
 #include "session_host.hpp"
 #include "session_data.hpp"
 #include "woplay/emulation/display_config.hpp"
@@ -27,6 +30,9 @@ fs::path root, dataRoot, profileDirectory, moduleDirectory;
 std::optional<emulation::Session> launch;
 emulation::Module core;
 emulation::GameStoragePaths storage;
+#ifdef WOPLAY_PSP_MEMSTICK
+fs::path pspMemoryStick;
+#endif
 std::string profile, uuid, system, romPath, gameTitle, iconPath, backgroundPath, avatarPath;
 std::optional<StateStore> states;
 std::string stateError;
@@ -220,7 +226,11 @@ bool initialize(int argc, char**) {
             throw std::runtime_error("WoPlay ROM is missing or unsupported");
         if (gameTitle.empty()) gameTitle = romFile.stem().u8string();
         storage = emulation::resolveGameStorage(root, system, uuid, core.id, profile);
+#ifdef WOPLAY_PSP_MEMSTICK
+        pspMemoryStick = woplay_psp::memoryStick(root, profile, storage, true);
+#else
         fs::create_directories(storage.savepath);
+#endif
         fs::create_directories(storage.stateWritePath);
         try {
             StateStore store;
@@ -245,7 +255,11 @@ std::string directory(const char* name) {
     const std::string_view kind(name);
     if (kind == "bios") return emulation::biosDirectory(root,WOPLAY_CORE_ID).generic_u8string()+"/";
     if (kind == "cheats") return emulation::cheatDirectory(root,system).generic_u8string();
+#ifdef WOPLAY_PSP_MEMSTICK
+    if (kind == "save") return pspMemoryStick.generic_u8string() + "/";
+#else
     if (kind == "save") return storage.savepath.generic_u8string() + "/";
+#endif
     if (kind == "state") return storage.stateWritePath.generic_u8string() + "/";
     if (kind == "cache") return (dataRoot / "cache").generic_u8string();
     if (kind == "module") return moduleDirectory.generic_u8string();
