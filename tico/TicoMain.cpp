@@ -9,6 +9,10 @@
 #ifdef WOPLAY_HOST
 #include "../gbastation/session_data.hpp"
 #include "../gbastation/link_play.hpp"
+#if defined(WOPLAY_GBA_LINK) || defined(WOPLAY_SHARED_NETPLAY)
+#include "../gbastation/local_play.hpp"
+#define WOPLAY_LOCAL_PADS
+#endif
 #include "../gbastation/netplay.hpp"
 #ifdef WOPLAY_SHARED_NETPLAY
 #include "woplay/menus/core_menu.hpp"
@@ -1478,18 +1482,7 @@ static ImVec4 DrawGame(VkCommandBuffer cmd, ImDrawList *dl, ImVec2 displaySize)
     return rect;
 }
 
-// Switch buttons by their Nintendo names, as the Controls tab spells them.
-enum class SwitchButton
-{
-    A, B, X, Y, L, R, ZL, ZR, Plus, Minus, StickL, StickR, Up, Down, Left, Right,
-    LStickUp, LStickDown, LStickLeft, LStickRight, RStickUp, RStickDown, RStickLeft, RStickRight, Count
-};
-
-static constexpr uint32_t SwitchBit(SwitchButton button)
-{
-    return 1u << static_cast<unsigned>(button);
-}
-
+#include "../gbastation/switch_buttons.hpp"
 #if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
 namespace {
 struct TouchControl {
@@ -2353,13 +2346,13 @@ static void ShowLibrary()
 static uint16_t netplayButtons=0;
 
 static void ReadNetplayInput(SDL_GameController* pad){
-    const auto held=pad?SwitchButtonsHeld(pad):0;
+    const auto held=localplay::mapped(0,pad,pad?SwitchButtonsHeld(pad):0);
     const auto& def=hotkeyDefinitions[Menu];
     const auto binding=woplay_host::option(def.key,def.fallback);
-    auto menu=ReadHotkey(binding,held);
+    auto menu=ReadHotkey(binding,localplay::single(localplay::style(pad))?0:held);
     if(!menu.down&&def.keyboard&&gbastation::input_binding::includesChord(binding,def.fallback))
         menu=ReadHotkey(def.keyboard,held);
-    if(menu.down&&!hotkeyHeld[Menu])netplay::toggleMenu();
+    if((menu.down&&!hotkeyHeld[Menu])||localplay::menuRequested(pad))netplay::toggleMenu();
     hotkeyHeld[Menu]=menu.down;
     netplayButtons=0;
     if(netplay::menuVisible()){
@@ -2384,11 +2377,17 @@ void HandleInput()
     SDL_GameController *controllers[TicoInputPorts] = {};
     int numControllers = 0;
 
+#ifdef WOPLAY_LOCAL_PADS
+    if(localplay::refreshRequested())g_controllersDirty=true;
+#endif
     if (g_controllersDirty)
     {
         RefreshControllers();
     }
 
+#ifdef WOPLAY_LOCAL_PADS
+    localplay::tick(g_controllers);
+#endif
     for (size_t i = 0; i < std::min<size_t>(TicoInputPorts,g_controllers.size()); ++i)
     {
         controllers[numControllers++] = g_controllers[i];
@@ -2399,6 +2398,22 @@ void HandleInput()
     if(linkplay::active())return;
 #endif
 #ifdef WOPLAY_SHARED_NETPLAY
+    switch(localplay::take()){
+    case localplay::Action::Network: if(g_core)netplay::open(*g_core); break;
+    case localplay::Action::Start: CloseMenu(); return;
+    case localplay::Action::Stop: localplay::reset(); CloseMenu(); return;
+    default:break;
+    }
+    if(localplay::visible()){
+        OpenMenu();
+        if(g_core)g_core->ClearInputs();
+        FeedMenuTouch();
+        return;
+    }
+    if(localplay::assigned()){
+        numControllers=localplay::count();
+        for(int i=0;i<numControllers;++i)controllers[i]=localplay::controller(i);
+    }
     if(netplay::active()){
         ReadNetplayInput(numControllers?controllers[0]:nullptr);
         return;
@@ -2422,7 +2437,15 @@ void HandleInput()
     uint32_t hotkeyButtons=0;
     std::vector<std::string> hotkeyKeys;
 #ifdef WOPLAY_HOST
-    if(woplay_host::active()&&!UpdateWoPlayHotkeys(pad?SwitchButtonsHeld(pad):0,hotkeyButtons,hotkeyKeys))return;
+    auto hostButtons=pad?SwitchButtonsHeld(pad):0;
+#ifdef WOPLAY_LOCAL_PADS
+    if(localplay::menuRequested(pad)){
+        if(g_menuOpen)CloseMenu();else OpenMenu();
+        return;
+    }
+    if(localplay::single(localplay::style(pad)))hostButtons=0;
+#endif
+    if(woplay_host::active()&&!UpdateWoPlayHotkeys(hostButtons,hotkeyButtons,hotkeyKeys))return;
 #endif
     if (!woplay_host::active() && pad && g_overlayReady)
     {
@@ -2472,10 +2495,19 @@ void HandleInput()
         for (int p=0; p<std::max(woplay_host::active()?keyboardPorts:0,numControllers); ++p)
         {
             SDL_GameController *controller=p<numControllers?controllers[p]:nullptr;
+#ifdef WOPLAY_SHARED_NETPLAY
+            if(localplay::assigned()&&p>=numControllers)continue;
+#endif
             if(!controller && p>=keyboardPorts)continue;
             uint32_t held=controller?SwitchButtonsHeld(controller):0;
 #if defined(__ANDROID__) || defined(WOPLAY_EMBEDDED_IOS)
             if (p == 0) held |= TouchButtonsHeld();
+#endif
+#ifdef WOPLAY_LOCAL_PADS
+            held=localplay::mapped(p,controller,held);
+            const bool allowKeyboard=localplay::assigned()?localplay::keyboard(p):p<keyboardPorts;
+#else
+            const bool allowKeyboard=p<keyboardPorts;
 #endif
             if (analogDpad && controller)
             {
@@ -2516,7 +2548,7 @@ void HandleInput()
 #endif
                 const auto binding = OverlayConfig::GetConfigValue(key,mapping.fallback);
                 const bool pressed=MappingHeld(binding,
-                    held,p<keyboardPorts,nullptr,&hotkeyKeys);
+                    held,allowKeyboard,nullptr,&hotkeyKeys);
                 g_core->SetInputState(p,mapping.retroId,pressed);
 #ifdef WOPLAY_SATURN
                 if (controller && (mapping.retroId == RETRO_DEVICE_ID_JOYPAD_L2 || mapping.retroId == RETRO_DEVICE_ID_JOYPAD_R2)) {
@@ -2595,9 +2627,13 @@ void Render()
     }else
 #endif
     if (woplay_host::active() && (g_menuOpen || rewindVisible)) {
+#ifdef WOPLAY_LOCAL_PADS
+        woplay_menu::input(localplay::navigator(g_controllers));
+#else
         const auto pad = std::find_if(std::begin(g_controllers),std::end(g_controllers),
                                       [](const auto* controller) { return controller != nullptr; });
         woplay_menu::input(pad == std::end(g_controllers) ? nullptr : *pad);
+#endif
     }
 #ifdef WOPLAY_HOST
     if(woplay_host::active())gbastation::input::reserveGamepadX();
@@ -2699,7 +2735,7 @@ void Render()
     if(!rewindVisible)UpdateHud(ImGui::GetIO().DeltaTime,emulatedFrames,rewindActive);
     if (woplay_host::active()) {
 #ifdef WOPLAY_SHARED_NETPLAY
-        const auto roomPage=netplay::menuVisible()?std::optional(netplay::subpage()):std::nullopt;
+        const auto roomPage=localplay::visible()?std::optional(localplay::page()):netplay::menuVisible()?std::optional(netplay::subpage()):std::nullopt;
 #endif
         woplay_menu::draw(g_core.get(),gameFrame,[gameFrame](ImVec2 point) {
             if(g_lastFrame.data.empty()||!g_lastFrame.width||!g_lastFrame.height||gameFrame.z<=0||gameFrame.w<=0)
@@ -3102,6 +3138,9 @@ int main(int argc, char *argv[])
     TicoVulkan::WaitIdle();
 #ifdef WOPLAY_HOST
     g_rewindHud.close();
+#endif
+#ifdef WOPLAY_LOCAL_PADS
+    localplay::reset();
 #endif
     if (woplay_host::active()) woplay_menu::shutdown();
     OverlayUI::SetSlotOccupiedCallback(nullptr);

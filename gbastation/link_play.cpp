@@ -1,4 +1,5 @@
 #include "link_play.hpp"
+#include "local_play.hpp"
 #include "link_room.hpp"
 #include "menu_page_layout.hpp"
 #include <imgui_internal.h>
@@ -170,7 +171,7 @@ void start(Session& s,TicoCore& single){
     }
     single.UnloadGame();
     s.cores=std::move(group);s.started=true;s.rate=linkAudioRate(s.cores.get());
-    s.page=s.kind==Kind::Local?Page::Claim:Page::Game;s.next=Clock::now();
+    s.page=Page::Game;s.next=Clock::now();
     if(s.kind==Kind::Host)for(int i=1;i<s.count;++i)s.room->send(s.players[i].peer,Packet::Start,Json::to_cbor({{"rate",s.rate}}));
 }
 void saveAll(Session& s,bool final){
@@ -194,7 +195,7 @@ uint16_t buttons(const Session& s,int seat,SDL_GameController* pad,bool allowKey
     uint16_t held=0;
     auto state=SDL_GetKeyboardState(nullptr);
     for(int k=0;k<10;++k){
-        if((pad&&SDL_GameControllerGetButton(pad,SDL_GameControllerButton(s.bindings[seat][k])))||(allowKeyboard&&state[keyboard[k]]))
+        if((pad&&localplay::button(pad,SDL_GameControllerButton(s.bindings[seat][k])))||(allowKeyboard&&state[keyboard[k]]))
             held|=1u<<k;
     }
     return held;
@@ -204,19 +205,6 @@ SDL_GameController* primaryPad(const std::vector<SDL_GameController*>& pads){ret
 SDL_GameController* findPad(const std::vector<SDL_GameController*>& pads,SDL_JoystickID id){
     for(auto* pad:pads)if(device(pad)==id)return pad;
     return nullptr;
-}
-void claim(Session& s,const std::vector<SDL_GameController*>& pads){
-    bool chordDown=false;
-    for(int i=0;i<s.count;++i)if(!findPad(pads,s.players[i].device))s.players[i].device=-1;
-    for(auto* pad:pads){
-        if(!SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_LEFTSHOULDER)||!SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))continue;
-        chordDown=true;auto id=device(pad);
-        if(std::any_of(s.players.begin(),s.players.end(),[&](auto& p){return p.device==id;}))continue;
-        for(int i=0;i<s.count;++i)if(s.players[i].device==-1){
-            s.players[i].device=id;break;
-        }
-    }
-    if(!chordDown&&std::all_of(s.players.begin(),s.players.begin()+s.count,[](auto& p){return p.device>=0;})){s.page=Page::Game;s.next=Clock::now();}
 }
 void hello(Session& s,TicoCore& single){
     auto& p=s.players[s.started?s.mySeat:0];
@@ -314,7 +302,7 @@ void advance(Session& s,const std::vector<SDL_GameController*>& pads,const Audio
         auto held=buttons(s,s.mySeat,nullptr,true);
         uint32_t physical=0;
         for(int k=0;primaryPad(pads)&&k<SDL_CONTROLLER_BUTTON_MAX&&k<32;++k)
-            if(SDL_GameControllerGetButton(primaryPad(pads),SDL_GameControllerButton(k)))physical|=1u<<k;
+            if(localplay::button(primaryPad(pads),SDL_GameControllerButton(k)))physical|=1u<<k;
         s.room->send(0,Packet::Input,{uint8_t(held),uint8_t(held>>8),uint8_t(physical),
             uint8_t(physical>>8),uint8_t(physical>>16),uint8_t(physical>>24)});
         return;
@@ -322,9 +310,10 @@ void advance(Session& s,const std::vector<SDL_GameController*>& pads,const Audio
     uint16_t held[4]{};
     for(int i=0;i<s.count;++i){
         if(s.kind==Kind::Local){
-            auto* pad=findPad(pads,s.players[i].device);
-            if(!pad){s.page=Page::Claim;return;}
-            held[i]=buttons(s,i,pad,false);
+            if(!localplay::keyboard(i)&&!localplay::controller(i)){
+                s.page=Page::Claim;localplay::reconnect();return;
+            }
+            held[i]=localplay::gba(i,s.bindings[i]);
         }else if(i){
             held[i]=s.players[i].buttons;
             for(int k=0;k<10;++k)if(s.players[i].physical&(1u<<s.bindings[i][k]))held[i]|=1u<<k;
@@ -380,12 +369,6 @@ void picture(Session& s,VkCommandBuffer cmd){
         char label[8];snprintf(label,sizeof(label),"P%d",s.kind==Kind::Guest?s.mySeat+1:i+1);
         draw->AddRectFilled({x,y},{x+42,y+30},IM_COL32(12,20,36,195),4);
         draw->AddText({x+4,y+2},IM_COL32_WHITE,label);
-        if(s.page==Page::Claim){
-            const char* hint=s.players[i].device>=0?"已就绪":"按下 L + R 激活机位";
-            const ImVec2 pos{x+12,y+70*scale}, extent=ImGui::CalcTextSize(hint);
-            draw->AddRectFilled({pos.x-6,pos.y-4},{pos.x+extent.x+6,pos.y+extent.y+4},IM_COL32(16,25,40,235),6.f);
-            draw->AddText(pos,IM_COL32_WHITE,hint);
-        }
     }
 }
 void heading(const char* title,float scale) {
@@ -492,7 +475,7 @@ void back(Session& s) {
     case Page::Lobby: s.leavePrompt=true;break;
     case Page::Browse: s.browser.reset();s.selectedRoomId.clear();s.page=Page::Select;break;
     case Page::Address: s.page=Page::Browse;break;
-    case Page::Confirm: s.page=s.kind==Kind::Host?Page::Lobby:s.kind==Kind::Guest?(s.directJoin?Page::Browse:Page::Address):Page::Select;break;
+    case Page::Confirm: if(s.kind==Kind::Local)localplay::reset(); s.page=s.kind==Kind::Host?Page::Lobby:s.kind==Kind::Guest?(s.directJoin?Page::Browse:Page::Address):Page::Select;break;
     case Page::Pause: if(canResume(s))resume(s);break;
     case Page::Mapping: s.capture=-1;s.page=Page::Pause;break;
     case Page::Disconnected: if(s.started)s.done=true;else s.closed=true;break;
@@ -559,9 +542,11 @@ void entryPage(Session& s,TicoCore& single,const Board& b){
         bool on=s.count==i+2;auto item=b.control(("seat"+std::to_string(i)).c_str(),r,card,on);
         b.center(r,20,std::to_string(i+2)+" 人");if(item.activated)s.count=i+2;
     }
-    b.label(left+18,y+179,16,std::to_string(s.count)+" 名玩家 · 每人使用一支手柄",muted);
+    b.label(left+18,y+179,16,std::to_string(s.count)+" 名玩家 · 按 ↓ + A 加入",muted);
     focus(3);
-    if(b.action("local",left+18,y+207,w-36,48,"开始本地联机",primary)){s.kind=Kind::Local;s.page=Page::Confirm;}
+    if(b.action("local",left+18,y+207,w-36,48,"连接手柄",primary)){
+        s.kind=Kind::Local;s.page=Page::Claim;localplay::prepare(s.count);
+    }
     for(int i=0;i<2;++i){
         const float rowY=y+89+i*82;
         auto row=b.rect(right+18,rowY,w-36,72);
@@ -754,7 +739,10 @@ void panel(Session& s,TicoCore& single,const std::vector<SDL_GameController*>& p
     case Page::Pause:{
         heading("联机暂停",scale);
         if(canResume(s)&&button("resume","继续游戏",scale))resume(s);
-        if(!s.ending&&button("mapping","按键映射",scale))s.page=Page::Mapping;
+        if(!s.ending&&button("mapping","按键映射",scale)){
+            if(s.kind==Kind::Local){s.page=Page::Claim;localplay::configure();}
+            else s.page=Page::Mapping;
+        }
         if(!s.ending&&button("exit","退出游戏",scale,0,false,true)){
             saveAll(s,true);s.ending=true;s.endStarted=Clock::now();
             if(s.kind!=Kind::Host)s.done=true;
@@ -787,8 +775,8 @@ bool playing(){return session&&session->started;}
 bool finished(){return session&&session->done;}
 SDL_GameController* menuController(const std::vector<SDL_GameController*>& pads){
     if(!session||session->page==Page::Game)return nullptr;
-    if(session->page==Page::Claim)return primaryPad(pads);
-    if(session->kind==Kind::Local&&session->started)return findPad(pads,session->players[0].device);
+    if(session->page==Page::Claim||localplay::visible())return localplay::navigator(pads);
+    if(session->kind==Kind::Local&&session->started)return localplay::navigator(pads);
     return primaryPad(pads);
 }
 void draw(TicoCore& single,const std::vector<SDL_GameController*>& pads,VkCommandBuffer cmd,const Audio& audio){
@@ -814,30 +802,32 @@ void draw(TicoCore& single,const std::vector<SDL_GameController*>& pads,VkComman
             s.room->advertise(s.advertisement);
         }
         if(s.ending&&std::all_of(s.players.begin()+1,s.players.begin()+s.count,[](auto& p){return p.peer<0||p.ack;}))s.done=true;
-        if(s.page==Page::Claim)claim(s,pads);
+        if(localplay::visible())s.page=Page::Claim;
+        if(s.page==Page::Claim){
+            switch(localplay::take()){
+            case localplay::Action::Start:
+                if(s.started)resume(s);else s.page=Page::Confirm;
+                break;
+            case localplay::Action::Stop:
+                if(s.started)s.page=Page::Pause;
+                else {localplay::reset();s.page=Page::Select;}
+                break;
+            case localplay::Action::Return:
+                if(s.started)s.page=Page::Pause;
+                else {localplay::reset();s.page=Page::Select;}
+                break;
+            default:break;
+            }
+        }
         if(s.page==Page::Game){
-            auto* host=s.kind==Kind::Local?findPad(pads,s.players[0].device):primaryPad(pads);
-            const bool menu=(SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_ESCAPE]||SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_F1])||(host&&(SDL_GameControllerGetButton(host,SDL_CONTROLLER_BUTTON_GUIDE)||(SDL_GameControllerGetAxis(host,SDL_CONTROLLER_AXIS_TRIGGERLEFT)>16000&&SDL_GameControllerGetAxis(host,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>16000)||
+            auto* host=s.kind==Kind::Local?localplay::controller(0):primaryPad(pads);
+            const bool menu=localplay::menuRequested(host)||(SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_ESCAPE]||SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_F1])||(host&&!localplay::single(localplay::style(host))&&(SDL_GameControllerGetButton(host,SDL_CONTROLLER_BUTTON_GUIDE)||(SDL_GameControllerGetAxis(host,SDL_CONTROLLER_AXIS_TRIGGERLEFT)>16000&&SDL_GameControllerGetAxis(host,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>16000)||
                 (SDL_GameControllerGetButton(host,SDL_CONTROLLER_BUTTON_START)&&SDL_GameControllerGetButton(host,SDL_CONTROLLER_BUTTON_BACK))));
             if(menu&&!s.menuHeld&&s.kind!=Kind::Guest)s.page=Page::Pause;
             s.menuHeld=menu;
             if(s.page==Page::Game)advance(s,pads,audio);
         }
         if(s.started)picture(s,cmd);
-        if(s.page==Page::Claim){
-            woplay_menu::drawGlassOverlay([&]{
-                const float scale=std::min(size.x/1280.f,size.y/720.f);
-                ImGui::SetNextWindowPos({size.x*.5f,size.y-16*scale},ImGuiCond_Always,{.5f,1});
-                ImGui::SetNextWindowSize({240*scale,48*scale});
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
-                ImGui::Begin("##claim-exit",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|
-                             ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoSavedSettings);
-                if(button("cancel","取消同屏联机",scale) || ImGui::IsKeyPressed(ImGuiKey_Escape,false) ||
-                   ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight,false))s.done=true;
-                ImGui::End();
-                ImGui::PopStyleVar();
-            });
-        }
     }catch(const std::exception& e){s.message=e.what();s.page=s.started&&s.kind!=Kind::Guest?Page::Pause:Page::Disconnected;}
     if(s.leavePrompt&&s.page!=Page::Lobby){
         // The host may start or disconnect while a guest is deciding whether to leave.
@@ -846,7 +836,10 @@ void draw(TicoCore& single,const std::vector<SDL_GameController*>& pads,VkComman
             ImGui::ClosePopupToLevel(popups.Size-1,false);
         s.leavePrompt=false;
     }
-    if(s.page!=Page::Game&&s.page!=Page::Claim){
+    if(s.page==Page::Claim&&localplay::visible()){
+        auto sub=localplay::page();
+        woplay_menu::draw(&single,{0,0,size.x,size.y},{},&sub);
+    }else if(s.page!=Page::Game&&s.page!=Page::Claim){
         const auto page=s.page;
         gbastation::menus::CoreSubpage subpage{
             static_cast<int>(page),pageTitle(page),[&](float scale){
@@ -863,7 +856,7 @@ void draw(TicoCore& single,const std::vector<SDL_GameController*>& pads,VkComman
         woplay_menu::draw(&single,{0,0,size.x,size.y},{},&subpage);
     }
     ImGui::PopFont();
-    if(s.closed)session.reset();
+    if(s.closed){localplay::reset();session.reset();}
 }
 bool shutdown(){
     bool ok=true;
