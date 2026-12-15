@@ -1748,7 +1748,12 @@ struct HotkeyDefinition { const char* key; const char* fallback; const char* key
 constexpr HotkeyDefinition hotkeyDefinitions[]={
     {"menu_hotkey",menuDefaultBinding,menuKeyboardBinding}, {"quick_save_hotkey","ZR+A","Key:F5"},
     {"quick_load_hotkey","ZR+B","Key:F8"}, {"screenshot_hotkey","None",nullptr},
-    {"fast_forward_hotkey","StickL",nullptr}, {"rewind_hotkey","StickR","Key:R"},
+    {"fast_forward_hotkey","StickL",nullptr},
+#ifdef WOPLAY_PSP
+    {"rewind_hotkey","None",nullptr},
+#else
+    {"rewind_hotkey","StickR","Key:R"},
+#endif
     {"rapid_fire_hotkey","None",nullptr}, {"turbo_a_hotkey","None",nullptr}, {"turbo_b_hotkey","None",nullptr}
 };
 struct HotkeyInput {
@@ -1832,8 +1837,7 @@ bool UpdateWoPlayHotkeys(uint32_t held,uint32_t& consumed,std::vector<std::strin
     for(int i=0;i<HotkeyCount;++i){
         priority[i]=i;
         if(inMenu&&i!=Menu)continue;
-#if defined(WOPLAY_PSP) || defined(WOPLAY_SATURN)
-        // These disc hosts do not expose rewind in their WoPlay modules.
+#if defined(WOPLAY_SATURN)
         if (i==Rewind) continue;
 #endif
         const auto& def=hotkeyDefinitions[i];
@@ -2727,7 +2731,11 @@ void Render()
 #ifdef WOPLAY_HOST
         if(woplay_host::active()&&rewindAvailable){
             const auto prefs=woplay_host::rewindSettings();
+#ifdef WOPLAY_PSP
+            g_core->RecordRewind(g_lastFrame,std::max(2000,prefs.intervalMs),prefs.maximum);
+#else
             g_core->RecordRewind(g_lastFrame,prefs.intervalMs,prefs.maximum);
+#endif
         }
 #endif
         if (g_offerResume)
