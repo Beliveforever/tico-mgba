@@ -704,10 +704,16 @@ static std::string StatePath(int slot, bool loading = false)
 
 static int WriteWoPlayState(woplay_host::StateGroup group, int slot = 0)
 {
-    return woplay_host::saveState(group, slot, [](const std::string& path) {
+    const int saved = woplay_host::saveState(group, slot, [](const std::string& path) {
         const auto preview = (std::filesystem::u8path(path).parent_path() / "preview.png").u8string();
-        return g_core->SaveState(path) && SaveStatePicture(preview);
+        // Capture the paused frame before the core serializes. Both files are
+        // staged in a new snapshot and become visible in one index commit.
+        return SaveStatePicture(preview) && g_core->SaveState(path);
     });
+    woplay_menu::invalidateStatePreview(group,saved);
+    LOG_INFO("HOME", "State and preview committed: group=%d slot=%d frame=%ux%u",
+             static_cast<int>(group),saved,g_lastFrame.width,g_lastFrame.height);
+    return saved;
 }
 
 static std::string ResumeStatePath()
@@ -1105,7 +1111,7 @@ static void OpenMenu()
     int waitSeconds = 0;
     if (g_core && !g_core->CanPause(waitSeconds))
     {
-        OverlayUI::ShowToast(TrFormat("emulator_hardcore_pause_wait", waitSeconds));
+        CoreToast(TrFormat("emulator_hardcore_pause_wait", waitSeconds));
         return;
     }
     TicoCore::StopRumble(); // the game is paused
@@ -1234,6 +1240,7 @@ static void RunWoPlayState(const woplay_host::StateRequest& request)
         }
         case StateOperation::Delete:
             woplay_host::deleteState(request.group,request.slot);
+            woplay_menu::invalidateStatePreview(request.group,request.slot);
             CoreToast(CoreText("存档已删除"));
             break;
         case StateOperation::Expand:
@@ -1266,7 +1273,7 @@ static void RunMenuAction()
         return;
     case Action::Exit:
         LOG_INFO("HOME", "Exit requested");
-        if (g_standalone)
+        if (!woplay_host::active() && g_standalone)
         {
             // a game returns to the library; the library itself quits
             if (g_core)
@@ -1283,7 +1290,7 @@ static void RunMenuAction()
             g_woplayAutoSaved = true;
         }
         CloseMenu();
-        ChainloadTico();
+        if (!woplay_host::active()) ChainloadTico();
         g_running = false;
         return;
     case Action::Reset:
@@ -1336,7 +1343,7 @@ static void RunMenuAction()
     {
         const int slot = OverlayUI::GetStateSlotForAction(action);
         if (g_core->IsHardcoreActive())
-            OverlayUI::ShowToast(SwitchFrontend::OverlayTranslation::tr("emulator_hardcore_no_load"));
+            CoreToast(CoreText("emulator_hardcore_no_load"));
         else
         {
             const bool loaded = g_core->LoadState(StatePath(slot - 1, true));
@@ -2319,8 +2326,11 @@ static void StartGame(const std::string &slug, const std::string &romArg, const 
     ResetFramePacing();
     g_offerResume = true;
     if (g_core->ConsumeCheatsRecovered())
-        OverlayUI::ShowToast(SwitchFrontend::OverlayTranslation::tr("emulator_cheats_recovered"),
-                             OverlayUI::ToastCorner::TopRight);
+    {
+        if (woplay_host::active()) CoreToast(CoreText("emulator_cheats_recovered"));
+        else OverlayUI::ShowToast(SwitchFrontend::OverlayTranslation::tr("emulator_cheats_recovered"),
+                                  OverlayUI::ToastCorner::TopRight);
+    }
 }
 
 // Back to the library: the core unloads (saving the game and its clock).
@@ -2788,6 +2798,16 @@ void Render()
     }
 #endif
 
+#ifdef WOPLAY_PSP
+    // Libretro messages share the session UI queue with save/load notifications.
+    if (woplay_host::active() && g_core && g_core->GetOSDFrames() > 0)
+    {
+        const std::string message = g_core->GetOSDMessage();
+        g_core->ShowOSD({}, 0);
+        if (!message.empty()) CoreToast(message);
+    }
+    else
+#endif
     if (g_core && g_core->GetOSDFrames() > 0)
     {
         ImDrawList *fg = ImGui::GetForegroundDrawList();

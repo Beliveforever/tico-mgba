@@ -719,6 +719,17 @@
           "title": "settings_mgba_section_hud",
           "options": [
             {
+              "key": "hud_visibility",
+              "label": "settings_mgba_hud_visibility",
+              "type": "enum",
+              "default": "normal",
+              "choices": [
+                {"label": "settings_mgba_hud_normal", "value": "normal"},
+                {"label": "settings_mgba_hud_quiet", "value": "quiet"},
+                {"label": "settings_mgba_value_hidden", "value": "hidden"}
+              ]
+            },
+            {
               "key": "fps_counter_position",
               "label": "settings_mgba_fps_counter",
               "type": "enum",

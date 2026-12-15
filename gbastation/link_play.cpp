@@ -11,6 +11,7 @@
 #include "TicoSafeFile.h"
 #include "woplay/resources/assets.hpp"
 #include "woplay/menus/core_menu.hpp"
+#include "woplay/common/log.hpp"
 #include "woplay/ui_components/text_color_policy.hpp"
 #include "woplay/emulation/local_profiles.hpp"
 #include <algorithm>
@@ -61,7 +62,7 @@ struct Session {
     std::unique_ptr<Room> room, browser;
     std::string selectedRoomId;
     bool refreshRooms=true, leavePrompt=false, directJoin=false, choseRoom=false;
-    Clock::time_point advertiseAt{};
+    Clock::time_point advertiseAt{},joinDeadline{};
     std::string advertisement;
     std::unique_ptr<LinkMachineGroup,decltype(&linkDestroy)> cores{nullptr,linkDestroy};
     std::unique_ptr<TicoShaderChain> display;
@@ -212,19 +213,30 @@ void hello(Session& s,TicoCore& single){
     auto info=member(p);
     info["v"]=1;info["rom"]=s.romHash;info["token"]=s.token;
     info["save"]=Json::binary(readSave(woplay_host::batteryFile(".srm",true)));
-    s.room->send(0,Packet::Hello,Json::to_cbor(info));
+    if(!s.room->send(0,Packet::Hello,Json::to_cbor(info)))throw std::runtime_error("无法发送入房申请，请检查卡带存档大小");
+    s.joinDeadline=Clock::now()+std::chrono::seconds(15);
+    gbastation::common::log(gbastation::common::LogLevel::Info,"gba.link","join requested, reconnect=%d",int(s.started));
 }
 void receive(Session& s,Message msg,TicoCore& single,const Audio& audio){
     if(s.kind==Kind::Host){
         auto it=std::find_if(s.players.begin()+1,s.players.end(),[&](const auto& p){return p.peer==msg.peer;});
         if(msg.type==Packet::Hello&&it==s.players.end()){
             auto j=Json::from_cbor(msg.data);const std::string token=j.at("token");
-            if(j.at("v")!=1||j.at("rom")!=s.romHash||!em::validProfileId(token)){s.room->disconnect(msg.peer);return;}
+            auto reject=[&](const std::string& reason){
+                gbastation::common::log(gbastation::common::LogLevel::Warning,"gba.link","peer=%d rejected: %s",msg.peer,reason.c_str());
+                s.room->send(msg.peer,Packet::Error,Bytes(reason.begin(),reason.end()));
+                s.room->finishSending(msg.peer);
+            };
+            if(j.at("v")!=1||j.at("rom")!=s.romHash||!em::validProfileId(token)){
+                reject("游戏、联机版本或玩家资料不匹配");return;
+            }
             auto target=std::find_if(s.players.begin()+1,s.players.end(),[&](const auto& p){return p.token==token&&p.peer<0;});
             if(target==s.players.end()&&!s.started)target=std::find_if(s.players.begin()+1,s.players.end(),[](auto& p){return p.name.empty();});
-            if(target==s.players.end()){s.room->disconnect(msg.peer);return;}
+            if(target==s.players.end()){reject(s.started?"已开局，仅原玩家可以重连":"联机房间已满");return;}
             const auto& save=j.at("save").get_binary();if(save.size()>maxSave)throw std::runtime_error("卡带存档过大");
             acceptMember(*target,j);target->peer=msg.peer;target->token=token;
+            gbastation::common::log(gbastation::common::LogLevel::Info,"gba.link","peer=%d admitted seat=%d reconnect=%d",
+                msg.peer,int(target-s.players.begin())+1,int(s.started));
             if(!s.started)target->save=save;
             roster(s);
             if(s.started){s.room->send(msg.peer,Packet::Start,Json::to_cbor({{"rate",s.rate}}));s.page=Page::Pause;}
@@ -255,7 +267,9 @@ void receive(Session& s,Message msg,TicoCore& single,const Audio& audio){
     case Packet::Members:{
         auto j=Json::from_cbor(msg.data);int seat=j.at("seat");
         if(seat<1||seat>3||j.at("players").size()!=4)throw std::runtime_error("房间机位无效");
-        s.mySeat=seat;
+        if(s.joinDeadline!=Clock::time_point{})
+            gbastation::common::log(gbastation::common::LogLevel::Info,"gba.link","join confirmed seat=%d",seat+1);
+        s.joinDeadline={};s.mySeat=seat;
         for(int i=0;i<4;++i){
             if(!j["players"][i].is_null())acceptMember(s.players[i],j["players"][i]);
             else s.players[i].name.clear();
@@ -288,8 +302,14 @@ void receive(Session& s,Message msg,TicoCore& single,const Audio& audio){
             s.room->send(0,Packet::SaveAck,{uint8_t(hash),uint8_t(hash>>8),uint8_t(hash>>16),uint8_t(hash>>24)});
         }
         break;
+    case Packet::Error:
+        s.joinDeadline={};s.page=Page::Disconnected;
+        s.message=msg.data.size()<512?std::string(msg.data.begin(),msg.data.end()):"房主拒绝连接";
+        break;
     case Packet::Leave:
-        s.page=Page::Disconnected;s.message="与房主的连接已断开";break;
+        if(s.page!=Page::Disconnected)s.message=s.joinDeadline==Clock::time_point{}?"与房主的连接已断开":"未能入房，请检查地址、人数和房主连接";
+        s.joinDeadline={};
+        s.page=Page::Disconnected;break;
     default:break;
     }
 }
@@ -793,6 +813,11 @@ void draw(TicoCore& single,const std::vector<SDL_GameController*>& pads,VkComman
                 receive(s,{peer,Packet::Leave,{}},single,audio);
             }
         });
+        if(s.room&&s.kind==Kind::Guest&&s.joinDeadline!=Clock::time_point{}&&Clock::now()>s.joinDeadline){
+            s.joinDeadline={};s.room->disconnect(0);
+            gbastation::common::log(gbastation::common::LogLevel::Warning,"gba.link","timeout waiting for member list");
+            s.message="房主未确认入房，请检查双方网络和房间状态";s.page=Page::Disconnected;
+        }
         if(s.room&&s.kind==Kind::Host&&!s.started){
             if(Clock::now()>=s.advertiseAt){
                 auto count=std::count_if(s.players.begin(),s.players.end(),[](const auto& p){return !p.name.empty();});

@@ -1,4 +1,5 @@
 #include "core_identity.hpp"
+#include "woplay/common/log.hpp"
 #ifdef WOPLAY_PSP_MEMSTICK
 #include "psp_memstick.hpp"
 #endif
@@ -187,6 +188,7 @@ bool initialize(int argc, char**) {
     if (host.at("version") != 1) throw std::runtime_error("Unsupported WoPlay core session");
     system = saved.at("platform");
     emulation::startCoreLogging(root,system,WOPLAY_CORE_ID);
+    gbastation::common::log(gbastation::common::LogLevel::Info,"core.session","start id=%s",launch->id.c_str());
     profile = saved.at("profileId");
     profileDirectory = emulation::profileDirectory(root, profile);
     if (!fs::is_regular_file(profileDirectory / "profile.json"))
@@ -453,6 +455,13 @@ void changeSetting(const std::string& key, const Json& value, bool game) {
     reload();
 }
 
+std::size_t promoteSettings(const std::vector<std::string>& keys) {
+    if(!launchingGame())throw std::runtime_error("没有正在运行的游戏");
+    const auto count=emulation::promoteGameOptions(core,uuid,keys);
+    if(count)reload();
+    return count;
+}
+
 void changeSettingScope(const std::string& key, bool apply) {
     if (!launchingGame()) return;
     if (key == "resume_on_launch") {
@@ -600,6 +609,8 @@ void pause() { play.pause(); }
 void finish(const std::string& error) {
     if (!launch) return;
     try {
+        gbastation::common::log(gbastation::common::LogLevel::Info,"core.session","finish id=%s success=%d return=%d",
+            launch->id.c_str(),int(error.empty()),int(launch->request.value("return",false)));
         play.finish(root,launch->request,error.empty());
         loaded=false;
         if (!error.empty()) emulation::status(*launch, "failed", 0, 0, error);
@@ -614,7 +625,8 @@ void finish(const std::string& error) {
     if (launch->request.value("return", false) && !program.empty()) {
         const auto args = emulation::switchReturnArguments(*launch,program);
         const Result rc=envSetNextLoad(program.c_str(),args.c_str());
-        if(R_FAILED(rc)) std::fprintf(stderr,"WoPlay return scheduling failed: 0x%x\n",unsigned(rc));
+        gbastation::common::log(R_FAILED(rc)?gbastation::common::LogLevel::Error:gbastation::common::LogLevel::Info,
+            "core.session","handoff id=%s program=%s result=0x%x",launch->id.c_str(),program.c_str(),unsigned(rc));
     }
 #endif
 }

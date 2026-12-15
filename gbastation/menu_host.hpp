@@ -32,6 +32,7 @@ void prepareEffects(VkCommandBuffer_T* cmd, ImDrawData& frame);
 void drawGlassOverlay(const std::function<void()>& draw);
 void drawOverlay(ImDrawList& draw, ImVec2 bounds);
 std::optional<woplay_host::StateRequest> takeStateAction();
+void invalidateStatePreview(woplay_host::StateGroup group,int slot);
 void hud(float fps, int width, int height, bool fast,bool backward);
 void input(_SDL_GameController* pad);
 bool bindingActive();

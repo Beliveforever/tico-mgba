@@ -1,4 +1,5 @@
 #include "core_identity.hpp"
+#include "woplay/common/log.hpp"
 #include <SDL.h>
 #include "menu_host.hpp"
 #ifdef WOPLAY_SATURN
@@ -176,6 +177,9 @@ menus::StateSlot slotPreview(menus::SlotGroup group, int slot) {
 
 void runCommand(menus::CoreCommand command, menus::SlotGroup group, int slot) {
     using C = menus::CoreCommand;
+    if(command==C::Exit||command==C::Restart||command==C::Reset)
+        common::log(common::LogLevel::Info,"core.menu","command=%s",command==C::Exit?"exit":command==C::Restart?"restart":"reset");
+    if(pending==Action::Exit)return;
     switch (command) {
     case C::Resume: pending = Action::Resume; break;
     case C::Reset: pending = Action::Reset; break;
@@ -513,11 +517,11 @@ bool initialize(std::function<void()> settingsChanged) {
             catch (const std::exception& error) { notify(error.what()); }
         };
         actions.applyDisplayEffects = [](emulation::DisplayEffectsScope scope) {
-            try { woplay_host::applyDisplayEffects(scope); }
+            try { woplay_host::applyDisplayEffects(scope); notify("全局画面设置已更新"); }
             catch (const std::exception& error) { notify(error.what()); }
         };
         if (woplay_host::launchingGame()) actions.changeDisplayScope = [](const std::string& key,bool apply,const std::string& parameter) {
-            try { woplay_host::changeDisplayScope(key,apply,parameter); }
+            try { woplay_host::changeDisplayScope(key,apply,parameter); notify(apply?"已应用到全局":"已恢复为全局设置"); }
             catch (const std::exception& error) { notify(error.what()); }
         };
         actions.selectDisplayPreset = [](const std::string& id) {
@@ -599,9 +603,14 @@ bool initialize(std::function<void()> settingsChanged) {
                 changed();
             } catch (const std::exception& error) { notify(error.what()); }
         };
+        if (woplay_host::launchingGame()) actions.promoteSettings = [changed=settingsChanged](const auto& keys) {
+            const auto count=woplay_host::promoteSettings(keys);
+            if(count)changed();
+            return count;
+        };
         if (woplay_host::launchingGame()) actions.changeSettingScope =
             [changed = std::move(settingsChanged)](const std::string& key,bool apply) {
-                try { woplay_host::changeSettingScope(key,apply); changed(); }
+                try { woplay_host::changeSettingScope(key,apply); changed(); notify(apply?"已应用到全局":"已恢复为全局设置"); }
                 catch (const std::exception& error) { notify(error.what()); }
             };
         actions.cheats = [] {
@@ -909,9 +918,24 @@ void drawOverlay(ImDrawList& draw, ImVec2 bounds) {
 }
 
 std::optional<woplay_host::StateRequest> takeStateAction() { return std::exchange(pendingState,{}); }
+void invalidateStatePreview(woplay_host::StateGroup group,int slot) {
+    // Slot zero is the newest snapshot alias. Invalidate it with the physical
+    // slot only after the new index has committed, including quick saves.
+    for(auto it=previews.begin();it!=previews.end();){
+        if(it->first.first==group&&(!slot||!it->first.second||it->first.second==slot)){
+            textures.destroyTexture(it->second.texture);
+            it=previews.erase(it);
+        }else ++it;
+    }
+}
 
 void hud(float fps, int width, int height, bool fast,bool backward) {
     constexpr std::array<const char*,4> positions{"top_left","top_right","bottom_left","bottom_right"};
+#ifdef WOPLAY_GBA_LINK
+    const auto hudMode=woplay_host::option("hud_visibility","normal");
+    if(hudMode=="hidden")return;
+    if(hudMode=="quiet")fast=backward=false;
+#endif
     const auto counter = woplay_host::option("fps_counter_position", "hidden");
     const auto size = woplay_host::option("rendered_ir_position", "hidden");
     const auto canvas = ui::Canvas::current();

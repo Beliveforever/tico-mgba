@@ -32,5 +32,6 @@ void saveCurrentDisplayPreset(const std::string& name);
 emulation::Json setting(const std::string& key, bool game);
 bool overrides(const std::string& key);
 void changeSetting(const std::string& key, const emulation::Json& value, bool game);
+std::size_t promoteSettings(const std::vector<std::string>& keys);
 void changeSettingScope(const std::string& key, bool apply);
 }

@@ -7,6 +7,7 @@
 #include "menu_page_layout.hpp"
 #include "session_host.hpp"
 #include "woplay/menus/core_menu.hpp"
+#include "woplay/common/log.hpp"
 #include "woplay/ui_components/components.hpp"
 #include "woplay/ui_components/text_color_policy.hpp"
 #include "TicoCore.h"
@@ -218,7 +219,12 @@ void compareHashes(Session& s,uint32_t frame) {
 void receive(Session& s,Message message) {
     const auto& data=message.data;
     if (s.host && s.peer!=message.peer && s.peer!=-1) {
-        s.room->disconnect(message.peer);
+        if(message.type==Packet::NetHello){
+            const std::string reason="远程同屏仅支持 2 人，房间已满";
+            gbastation::common::log(gbastation::common::LogLevel::Info,"netplay","rejected extra guest, capacity=2");
+            s.room->send(message.peer,Packet::Error,Bytes(reason.begin(),reason.end()));
+            s.room->finishSending(message.peer);
+        }else s.room->disconnect(message.peer);
         return;
     }
     if (message.type==Packet::Leave) {
