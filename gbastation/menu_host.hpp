@@ -38,6 +38,7 @@ void input(_SDL_GameController* pad);
 bool bindingActive();
 bool settingShortcuts(bool yShortcut);
 bool memoryMarkShortcut();
+bool stateShortcut(bool rename);
 const gbastation::resources::Fonts& menuFonts();
 void touch(const SwitchFrontend::OverlayUI::TouchInput& input);
 void notify(const std::string& text);

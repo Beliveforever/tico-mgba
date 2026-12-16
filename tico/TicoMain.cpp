@@ -1911,9 +1911,10 @@ bool UpdateWoPlayHotkeys(uint32_t held,uint32_t& consumed,std::vector<std::strin
         (menuInput.keys.front()=="Key:Minus"||menuInput.keys.front()=="Key:KeypadSubtract"));
     const bool scopeShortcut=pressed[Menu]&&menuInput.buttons==1&&(menuOnY||menuOnMinus)&&
         woplay_menu::settingShortcuts(menuOnY);
-    const bool markShortcut=woplay_menu::memoryMarkShortcut()&&menuInput.buttons==1&&
-        (menuInput.pad==SwitchBitFor("X")||(!menuInput.keys.empty()&&menuInput.keys.front()=="Key:X"));
-    if(pressed[Menu]&&g_core&&!scopeShortcut&&!markShortcut&&!woplay_menu::bindingActive()){
+    const bool menuOnX=menuInput.pad==SwitchBitFor("X")||(!menuInput.keys.empty()&&menuInput.keys.front()=="Key:X");
+    const bool markShortcut=woplay_menu::memoryMarkShortcut()&&menuInput.buttons==1&&menuOnX;
+    const bool slotShortcut=menuInput.buttons==1&&(menuOnX||menuOnY)&&woplay_menu::stateShortcut(menuOnY);
+    if(pressed[Menu]&&g_core&&!scopeShortcut&&!markShortcut&&!slotShortcut&&!woplay_menu::bindingActive()){
         if(g_menuOpen)CloseMenu();
         else OpenMenu();
     }

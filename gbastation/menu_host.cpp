@@ -1032,6 +1032,7 @@ void input(SDL_GameController* pad) {
 bool bindingActive() { return menu&&menu->bindingActive(); }
 bool settingShortcuts(bool yShortcut) { return menu&&menu->settingShortcuts(yShortcut); }
 bool memoryMarkShortcut() { return menu&&menu->memoryMarkShortcut(); }
+bool stateShortcut(bool rename) { return menu&&menu->stateShortcut(rename); }
 const resources::Fonts& menuFonts() { return fonts; }
 void touch(const SwitchFrontend::OverlayUI::TouchInput& input) {
     if (gamePointer({input.x,input.y},input.down)) return;
