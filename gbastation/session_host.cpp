@@ -59,6 +59,8 @@ void reload() {
                          speed=="0.5"? .5 : speed=="1"? 1. : speed=="4"? 4. : 2.,
                          gameOptions.value("rewind_mode",std::string("hold"))=="visual"};
 #ifdef WOPLAY_PSP
+    rewindPreferences.intervalMs = 1000 * std::clamp(gameOptions.value("rewind_interval_seconds",2),1,10);
+    rewindPreferences.maximum = std::clamp(gameOptions.value("rewind_max_frames",10),5,20);
     rewindPreferences.visual = true;
 #endif
     gameOverrides = launchingGame() ? emulation::readJson(emulation::coreGameConfigFile(core,uuid)) : Json::object();

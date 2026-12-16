@@ -2732,11 +2732,7 @@ void Render()
 #ifdef WOPLAY_HOST
         if(woplay_host::active()&&rewindAvailable){
             const auto prefs=woplay_host::rewindSettings();
-#ifdef WOPLAY_PSP
-            g_core->RecordRewind(g_lastFrame,std::max(2000,prefs.intervalMs),prefs.maximum);
-#else
             g_core->RecordRewind(g_lastFrame,prefs.intervalMs,prefs.maximum);
-#endif
         }
 #endif
         if (g_offerResume)

@@ -594,6 +594,12 @@ bool initialize(std::function<void()> settingsChanged) {
                                   profile/"online-account.json",file,"overlay-"+emulation::newProfileId(),woplay_host::platform());
             notify("正在上传遮罩");
         };
+#ifdef WOPLAY_PSP
+        actions.rewindMemory = []{
+            return menus::CoreActions::RewindMemory{running ? running->RewindCount() : 0,
+                running ? running->RewindBytes() : 0, 0, TicoCore::RewindByteLimit};
+        };
+#endif
         actions.translate = translate;
         actions.setting = woplay_host::setting;
         actions.overridden = woplay_host::overrides;

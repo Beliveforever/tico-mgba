@@ -198,6 +198,8 @@ public:
     };
     void RecordRewind(const RewindImage& image, int intervalMs, int maximum);
     std::size_t RewindCount() const { return m_rewind.size(); }
+    static constexpr std::size_t RewindByteLimit = 64 * 1024 * 1024;
+    std::size_t RewindBytes() const { return m_rewindBytes; }
     const RewindImage& RewindPreview(std::size_t index) const { return m_rewind.at(index).image; }
     double RewindSeconds(std::size_t index) const;
     bool RestoreRewind(std::size_t index, bool protectCurrent = true);

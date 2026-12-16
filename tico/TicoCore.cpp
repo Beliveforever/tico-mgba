@@ -2253,7 +2253,7 @@ void TicoCore::RecordRewind(const RewindImage& image, int intervalMs, int maximu
         ClearRewind();
         return;
     }
-    constexpr std::size_t byteLimit=64*1024*1024;
+    constexpr std::size_t byteLimit=RewindByteLimit;
     const auto pointLimit=static_cast<std::size_t>(std::clamp(maximum,1,600));
     const auto interval=std::max(1L,std::lround(intervalMs*.001*std::max(1.0,m_fps)));
     const auto discardOldest=[&]{
