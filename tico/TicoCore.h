@@ -2,6 +2,9 @@
 /// @brief Simplified libretro frontend for mgba with tico overlay
 #pragma once
 #include "TicoMusicEvent.h"
+#ifdef WOPLAY_PSP
+#include <future>
+#endif
 
 #ifdef WOPLAY_SATURN
 inline constexpr unsigned TicoInputPorts = 12;
@@ -248,6 +251,9 @@ private:
     RuntimeSnapshot m_beforeLoad;
     RuntimeSnapshot CaptureRuntimeSnapshot() const;
     bool RestoreRuntimeSnapshot(const RuntimeSnapshot& snapshot);
+#ifdef WOPLAY_PSP
+    std::future<RewindPoint> m_pendingRewind;
+#endif
     std::deque<RewindPoint> m_rewind;
     std::size_t m_rewindBytes = 0;
     std::uint64_t m_rewindFrame = 0;

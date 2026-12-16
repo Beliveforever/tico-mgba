@@ -5,6 +5,9 @@
 /// <game>.srm (an older tico's <game>.sav is renamed to it)
 
 #include "TicoCore.h"
+#ifdef WOPLAY_PSP
+#include <zstd.h>
+#endif
 #include "../gbastation/session_host.hpp"
 #include "TicoSession.h"
 #include "overlay/tico_config.h"
@@ -2236,6 +2239,9 @@ void TicoCore::RewindImage::pixel(unsigned x, unsigned y, uint8_t *out) const
 
 void TicoCore::ClearRewind()
 {
+#ifdef WOPLAY_PSP
+    m_pendingRewind = {};
+#endif
     m_rewind.clear();
     m_rewindBytes=0;
     m_rewindFrame=0;
@@ -2255,11 +2261,27 @@ void TicoCore::RecordRewind(const RewindImage& image, int intervalMs, int maximu
         m_rewind.pop_front();
     };
     while(m_rewind.size()>pointLimit)discardOldest();
+#ifdef WOPLAY_PSP
+    // PSP states can exceed the entire history budget. Keep only one uncompressed job in flight.
+    if(m_pendingRewind.valid()){
+        if(m_pendingRewind.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        auto saved=m_pendingRewind.get();
+        if(!saved.state.empty()&&saved.size()<=byteLimit){
+            while(!m_rewind.empty()&&(m_rewindBytes+saved.size()>byteLimit||m_rewind.size()>=pointLimit))discardOldest();
+            m_rewindBytes+=saved.size();
+            m_rewind.push_back(std::move(saved));
+        }
+    }
+#endif
     if(image.data.empty()||(!m_rewind.empty()&&m_rewindFrame-m_rewind.back().frame<static_cast<std::uint64_t>(interval)))return;
     const auto stateSize=retro_serialize_size();
     const auto progressSize=m_rcClient?rc_client_progress_size(m_rcClient):0;
+#ifdef WOPLAY_PSP
+    if(!stateSize||stateSize>128*1024*1024)return;
+#else
     if(!stateSize||image.data.size()>byteLimit||stateSize>byteLimit-image.data.size()||
        progressSize>byteLimit-image.data.size()-stateSize)return;
+#endif
     RewindPoint point;
     point.state.resize(stateSize);
     if(!retro_serialize(point.state.data(),stateSize))return;
@@ -2270,9 +2292,21 @@ void TicoCore::RecordRewind(const RewindImage& image, int intervalMs, int maximu
     }
     point.frame=m_rewindFrame;
     point.image=image;
+#ifdef WOPLAY_PSP
+    m_pendingRewind=std::async(std::launch::async,[point=std::move(point)]() mutable {
+        std::vector<uint8_t> compressed(ZSTD_compressBound(point.state.size()));
+        auto n=ZSTD_compress(compressed.data(),compressed.size(),point.state.data(),point.state.size(),1);
+        if(ZSTD_isError(n))return RewindPoint{};
+        compressed.resize(n);
+        compressed.shrink_to_fit();
+        point.state=std::move(compressed);
+        return std::move(point);
+    });
+#else
     while(!m_rewind.empty()&&(m_rewindBytes+point.size()>byteLimit||m_rewind.size()>=pointLimit))discardOldest();
     m_rewindBytes+=point.size();
     m_rewind.push_back(std::move(point));
+#endif
 }
 
 bool TicoCore::RewindStep()
@@ -2294,7 +2328,16 @@ bool TicoCore::RestoreRewind(std::size_t index, bool protectCurrent)
         if(backup.empty()||!retro_serialize(backup.data(),backup.size()))return false;
     }
     const auto& point=m_rewind[index];
+#ifdef WOPLAY_PSP
+    const auto n=ZSTD_getFrameContentSize(point.state.data(),point.state.size());
+    if(!n||n>128*1024*1024)return false;
+    std::vector<uint8_t> decoded(n);
+    if(ZSTD_decompress(decoded.data(),n,point.state.data(),point.state.size())!=n)return false;
+    m_pendingRewind={};
+    if(!retro_unserialize(decoded.data(),decoded.size())){
+#else
     if(!retro_unserialize(point.state.data(),point.state.size())){
+#endif
         if(!backup.empty())retro_unserialize(backup.data(),backup.size());
         else ClearRewind();
         return false;

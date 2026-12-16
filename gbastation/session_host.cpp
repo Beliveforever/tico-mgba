@@ -58,6 +58,9 @@ void reload() {
     rewindPreferences = {gameOptions.value("rewind_interval_ms",200),gameOptions.value("rewind_max_frames",90),
                          speed=="0.5"? .5 : speed=="1"? 1. : speed=="4"? 4. : 2.,
                          gameOptions.value("rewind_mode",std::string("hold"))=="visual"};
+#ifdef WOPLAY_PSP
+    rewindPreferences.visual = true;
+#endif
     gameOverrides = launchingGame() ? emulation::readJson(emulation::coreGameConfigFile(core,uuid)) : Json::object();
     displayConfig = emulation::resolveDisplay(core,uuid);
     shaderPath = emulation::displayAssetPath(core,root,"shaders",displayConfig.values.at("shaderPreset")).generic_u8string();
