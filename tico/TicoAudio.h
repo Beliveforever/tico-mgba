@@ -297,6 +297,9 @@ public:
         SetCoreSampleRate(sampleRate);
     }
     bool IsFastForwarding() const { return m_fastForward; }
+#ifdef WOPLAY_PSP
+    void SetFastVolume(int percent) { m_fastVolume=std::clamp(percent,0,100); }
+#endif
 
 private:
     bool ConvertBlock()
@@ -317,6 +320,14 @@ private:
             ? SDL_GetQueuedAudioSize(m_deviceId) / frameBytes : m_buffer.Available() / CHANNELS;
         if (buffered >= maxFrames) return;
         const size_t count = std::min(frames, maxFrames - buffered);
+#ifdef WOPLAY_PSP
+        if (m_fastForward && m_fastVolume<100) {
+            m_fastOutput.resize(count * CHANNELS);
+            for (size_t i=0; i<m_fastOutput.size(); ++i)
+                m_fastOutput[i]=static_cast<int16_t>(int(data[i])*m_fastVolume/100);
+            data=m_fastOutput.data();
+        }
+#endif
         if (TicoConfig::USE_SDLQUEUEAUDIO)
             SDL_QueueAudio(m_deviceId, data, count * frameBytes);
         else
@@ -380,6 +391,10 @@ private:
     std::atomic_bool m_paused;
     bool m_fastForward;
     bool m_fastAudio=false;
+#ifdef WOPLAY_PSP
+    int m_fastVolume=100;
+    std::vector<int16_t> m_fastOutput;
+#endif
     int m_coreSampleRate;
     std::atomic<uint32_t> m_underrunCount{0};
 

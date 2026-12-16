@@ -968,7 +968,15 @@ void hud(float fps, int width, int height, bool fast,bool backward) {
             offset+=box.y+5*scale;
         };
         badge(label,IM_COL32(118,248,155,255));
-        if(index==1 && fast)badge(translate("快进"),IM_COL32(121,203,255,255));
+        if(index==1 && fast){
+#ifdef WOPLAY_PSP
+            const auto rate=woplay_host::option("fast_forward_speed","200");
+            const auto text=rate=="unlimited"?translate("无限制"):rate=="150"?"1.5×":rate=="300"?"3×":rate=="400"?"4×":"2×";
+            badge(text,IM_COL32(121,203,255,255));
+#else
+            badge(translate("快进"),IM_COL32(121,203,255,255));
+#endif
+        }
         if(index==1 && backward)badge(translate("倒带"),IM_COL32(255,178,86,255));
     }
 }

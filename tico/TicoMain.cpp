@@ -1867,8 +1867,16 @@ bool UpdateWoPlayHotkeys(uint32_t held,uint32_t& consumed,std::vector<std::strin
 #else
                 gbastation::ui::keyboardBindingDown("Key:F9");
 #endif
+#ifdef WOPLAY_PSP
+            // Keep ZL+ZR available for the menu during the three-second undo window.
+            const bool menuChord=samples[Menu].down || (pad && (held&SwitchBitFor("ZR")));
+            if(menuChord){g_loadUndoTap={};g_loadUndoReleased=false;}
+            const bool down=pad||keyboard;
+            if(!down&&!menuChord)g_loadUndoReleased=true;
+#else
             const bool down=pad||keyboard;
             if(!down)g_loadUndoReleased=true;
+#endif
             if(down&&!g_loadUndoHeld&&g_loadUndoReleased&&!inMenu&&!g_rewindHud.active()&&
                !(pad&&(consumed&zl))){
                 if(g_loadUndoTap!=FrameClock::time_point{}&&now-g_loadUndoTap<=std::chrono::milliseconds(420)){
@@ -1881,7 +1889,11 @@ bool UpdateWoPlayHotkeys(uint32_t held,uint32_t& consumed,std::vector<std::strin
                 g_loadUndoTap=now;
             }
             g_loadUndoHeld=down;
+#ifdef WOPLAY_PSP
+            if(!inMenu&&!menuChord)consumed|=held&zl;
+#else
             if(!inMenu)consumed|=held&zl;
+#endif
         }
     }
     std::stable_sort(priority.begin(),priority.end(),[&](int a,int b){return samples[a].buttons>samples[b].buttons;});
@@ -2713,15 +2725,21 @@ void Render()
             LOG_DEBUG("RENDER", "Frame %d: Calling RunFrame", frameCount);
         emulatedFrames=FramesToEmulate();
         const auto speed=g_audio.IsFastForwarding()?OverlayConfig::GetConfigValue("fast_forward_speed","200"):"100";
+#ifdef WOPLAY_PSP
+        const int volume=g_audio.IsFastForwarding()?std::atoi(woplay_host::option("fast_forward_volume","100").c_str()):100;
+        g_audio.SetFastVolume(volume);
+        const bool audible=g_audio.IsFastForwarding() && volume>0;
+#else
         const bool audible=g_audio.IsFastForwarding()&&speed!="unlimited"&&
             OverlayConfig::GetConfigValue("fast_forward_audio","enabled")=="enabled";
+#endif
         const bool sync=audible&&
             OverlayConfig::GetConfigValue("fast_forward_music","disabled")=="enabled";
         for(int frames=emulatedFrames;frames>0;--frames)
         {
             const auto event=g_core->MusicEvent(sync);
             if(g_audio.IsFastForwarding()){
-                const double rate=audible?std::clamp(std::atoi(speed.c_str()),100,400)/100.0:1.0;
+                const double rate=audible?(speed=="unlimited"?4.0:std::clamp(std::atoi(speed.c_str()),100,400)/100.0):1.0;
                 g_audio.SetFastAudio(audible,sync&&event.changed,g_core->GetSampleRate()*rate);
             }
 #ifdef WOPLAY_HOST
