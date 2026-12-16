@@ -2,6 +2,7 @@
 #include "menu_page_layout.hpp"
 #include "woplay/menus/file_picker.hpp"
 #include "woplay/ui_components/design_system.hpp"
+#include "woplay/menus/preset_save.hpp"
 #include "session_data.hpp"
 #include "TicoSlang.h"
 #include "core_identity.hpp"
@@ -51,6 +52,8 @@ struct Workspace {
     bool dirty=true,focus=false;
     res::FileBrowser browser{res::FileFilter::Shaders};
     bool resetScroll=false,focusFile=false;
+    std::string focusPath,focusedFile;
+    ImGuiID focusedId=0;
     int format=0;
     int focusLayer=-1;
     char search[120]{},name[160]{};
@@ -200,14 +203,29 @@ void local(const std::vector<Layer>& list,const fs::path& original){
 }
 void browseDirectory(const std::string& path){
     std::string error;
+    const auto previous=ws.browser.directory();
     if(!(path.empty()?ws.browser.up(error):ws.browser.open(path,error)))throw std::runtime_error(error);
+    ws.focusPath=path.empty()?previous:std::string{};
+    ws.focusedId=0;
     ws.resetScroll=true;ws.focusFile=true;ws.search[0]=0;
 }
 void openPage(Page p){
     if(p==Page::PickMain||p==Page::PickOverlay){
         std::error_code ec;fs::create_directories(shared(),ec);
         std::string error;
-        if(ec||!ws.browser.open(shared().u8string(),error))
+        const auto& values=woplay_host::displayPreferences().values;
+        const auto original=values.value("shaderLocalOriginal",std::string{});
+        const auto last=p==Page::PickOverlay?memory().value("overlaySource",original):original;
+        ws.focusPath.clear();ws.focusedId=0;
+        bool restored=false;
+        if(!last.empty()){
+            const auto source=(root()/fs::u8path(last)).lexically_normal();
+            if(supported(source)&&ws.browser.open(source.parent_path().u8string(),error)){
+                restored=true;
+                ws.focusPath=source.u8string();
+            }
+        }
+        if(!restored&&(ec||!ws.browser.open(shared().u8string(),error)))
             throw std::runtime_error(ec?ec.message():error);
         ws.resetScroll=ws.focusFile=true;ws.search[0]=0;ws.format=0;
     }
@@ -268,18 +286,31 @@ void save(bool named){
     woplay_menu::notify(named?"预设已保存":"已覆盖本地配置");
 }
 
-void textField(const char* id,const char* title,char* buf,size_t n,float width){
+void textField(const Board& b,const char* id,const char* title,char* buf,size_t n,float width){
+    if(ws.keyboard){
+        // The system keyboard owns this edit. An active InputText would copy its old
+        // private buffer over the returned name on the following frame.
+        const auto pos=ImGui::GetCursorScreenPos();
+        const ui::Rect bounds{pos,{pos.x+width,pos.y+36*b.scale}};
+        const auto hit=b.control(id,bounds,layout::card);
+        b.label((pos.x-b.point(0,0).x)/b.scale+10,(pos.y-b.point(0,0).y)/b.scale+6,17,
+                *buf?buf:title,*buf?layout::ink:layout::muted,width/b.scale-20);
+        if(hit.activated){
+            if(auto value=ws.keyboard(title,buf,int(n/2))){
+                if(value->size()>=n)woplay_menu::notify("输入内容过长");
+                else std::snprintf(buf,n,"%s",value->c_str());
+            }
+        }
+        return;
+    }
     ImGui::SetNextItemWidth(width);
     ImGui::InputTextWithHint(id,title,buf,n);
-    if(ws.keyboard&&ImGui::IsItemActivated()){
-        if(auto value=ws.keyboard(title,buf,int(n/2)))std::snprintf(buf,n,"%s",value->c_str());
-    }
 }
 bool pressed(ImGuiKey pad,ImGuiKey keyboard){
     return ImGui::IsKeyPressed(pad,false)||ImGui::IsKeyPressed(keyboard,false);
 }
 void section(const Board& b,float y,const std::string& title,const std::string& detail){
-    b.label(5,y,22,title);b.label(5,y+29,15,detail,layout::muted);
+    b.label(5,y,22,title);b.label(5,y+29,18,detail,layout::muted,b.width-10);
 }
 void top(const Board& b,Mode m){
     b.label(6,0,25,"游戏画面效果");
@@ -314,19 +345,19 @@ void catalogList(const Board& b,Mode m,const fs::path& current){
         for(const auto& a:ws.assets){
             if(a.mode!=m)continue;
             ImGui::PushID(a.file.generic_u8string().c_str());
-            float y=i++*70.f+3;float rowWidth=l.width-(preset?179:103);
+            float y=i++*80.f+3;float rowWidth=l.width-(preset?179:103);
             const auto name=stem(a.file);
             const bool selected=current==a.file;
-            const auto row=ui::design::listRow("apply",l.rect(3,y,rowWidth-5,61),woplay_menu::menuFonts(),
+            const auto row=ui::design::listRow("apply",l.rect(3,y,rowWidth-5,71),woplay_menu::menuFonts(),
                 {"",nullptr,selected?"已选用":nullptr},selected,gbastation::menus::menuDark(),l.scale);
             const float space=rowWidth-(selected?128:36);
             l.label(18,y+4,20,name,layout::ink,space);
-            l.label(18,y+33,15,a.detail,layout::muted,space);
-            const bool param=l.action("params",rowWidth+3,y+7,92,46,"X 参数");
+            l.label(18,y+36,18,a.detail,layout::muted,space);
+            const bool param=l.action("params",rowWidth+3,y+12,92,46,"X 参数");
             bool focused=row.focused||ImGui::IsItemFocused();
             bool remove=false;
             if(preset){
-                remove=l.action("delete",rowWidth+102,y+7,70,46,"− 删除");focused=focused||ImGui::IsItemFocused();
+                remove=l.action("delete",rowWidth+102,y+12,70,46,"− 删除");focused=focused||ImGui::IsItemFocused();
             }
             ImGui::PopID();
             if(remove||(preset&&focused&&(pressed(ImGuiKey_GamepadBack,ImGuiKey_Minus)||ImGui::IsKeyPressed(ImGuiKey_Delete,false)))){
@@ -336,7 +367,7 @@ void catalogList(const Board& b,Mode m,const fs::path& current){
             if(row.activated){chosen=a.file;break;}
         }
         if(!i)l.label(6,9,18,ws.scan.valid()?"正在读取列表…":preset?"暂无预设。在本地页面保存组合后会出现在这里。":"这台设备尚未安装内置着色器。",layout::muted);
-        l.finish(std::max(48.f,i*70.f+3));
+        l.finish(std::max(48.f,i*80.f+3));
     }
     ImGui::EndChild();
     if(!chosen.empty()){if(editParameters)edit(chosen);else {load(chosen,true);select(m,reference(chosen));}}
@@ -411,7 +442,6 @@ void pick(const Board& b,bool append){
     }
     const auto button=[&](const char* id,ui::Rect row){
         ImGui::SetCursorScreenPos(row.min);
-        if(ws.focusFile&&ready){ImGui::SetKeyboardFocusHere();ws.focusFile=false;}
         ui::CapsuleOptions opt;opt.shape=ui::CapsuleShape::RoundedRectangle;opt.cornerRadius=10;
         opt.textColor=opt.selectedTextColor=gbastation::menus::menuPalette().textPrimary;
         auto paper=ui::design::material(ui::SurfaceKind::Capsule,ui::apple_tokens::MaterialRole::InteractiveGlass,
@@ -420,7 +450,7 @@ void pick(const Board& b,bool append){
     };
     const auto toolbar=[&](ImVec2 start,float width){
         ImGui::SetCursorScreenPos(start);
-        textField("##search","搜索当前目录",ws.search,sizeof(ws.search),width*.40f);
+        textField(b,"##search","搜索当前目录",ws.search,sizeof(ws.search),width*.40f);
         const float step=width*.58f/5;
         for(int i=0;i<5;++i){
             ImVec2 at{start.x+width*.42f+i*step,start.y};
@@ -437,8 +467,44 @@ void pick(const Board& b,bool append){
         const auto file=fs::u8path(e.path);const bool ok=supported(file);
         return gbastation::menus::FileStatus{ext(file)+" · "+(ok?backend()+" 兼容":"需要 OpenGL · 当前 "+backend()),ok};
     };
+    const auto& entries=ws.browser.entries();
+    if(ready&&ws.focusFile&&!ws.focusPath.empty()&&
+       std::none_of(entries.begin(),entries.end(),[&](const auto& e){
+           return e.path==ws.focusPath&&visible(e)&&(e.directory||supported(fs::u8path(e.path)));
+       }))ws.focusPath.clear();
+    if(ready&&!ws.focusFile&&ws.focusedId&&ImGui::GetCurrentContext()->NavId==ws.focusedId&&!ImGui::GetIO().WantTextInput){
+        const int delta=int(ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight)||ImGui::IsKeyPressed(ImGuiKey_RightArrow))
+                       -int(ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft)||ImGui::IsKeyPressed(ImGuiKey_LeftArrow));
+        if(delta){
+            std::vector<const res::FileEntry*> files;
+            int current=-1;
+            for(const auto& e:entries){
+                if(e.directory||!visible(e)||!supported(fs::u8path(e.path)))continue;
+                if(e.path==ws.focusedFile)current=int(files.size());
+                files.push_back(&e);
+            }
+            if(current>=0){
+                ws.focusPath=files[std::clamp(current+10*delta,0,int(files.size())-1)]->path;
+                ws.focusFile=true;
+            }
+        }
+    }
+    const auto focus=[&](const res::FileEntry& e){
+        if(ws.focusFile&&(ws.focusPath.empty()||ws.focusPath==e.path)){
+            auto* window=ImGui::GetCurrentWindow();
+            ImGui::FocusWindow(window);ImGui::SetFocusID(ImGui::GetItemID(),window);
+            ImGui::NavMoveRequestCancel();ImGui::SetNavCursorVisible(true);
+            ImGui::GetCurrentContext()->NavInitRequest=false;
+            ImGui::SetScrollHereY(.5f);
+            ws.focusFile=false;ws.focusPath.clear();
+        }
+        if(ImGui::IsItemFocused()){
+            ws.focusedId=e.directory?0:ImGui::GetItemID();
+            ws.focusedFile=e.path;
+        }
+    };
     auto selected=gbastation::menus::filePickerRows(ws.browser,ws.resetScroll,b.scale,woplay_menu::menuFonts(),ready,
-        append?"选择叠加着色器 · Vulkan":"选择主着色器 · Vulkan","上一级","此目录没有匹配的着色器文件",button,43,toolbar,visible,status);
+        append?"选择叠加着色器 · 左右跳 10 项":"选择主着色器 · 左右跳 10 项","上一级","此目录没有匹配的着色器文件",button,43,toolbar,visible,status,nullptr,focus);
     if(!selected)return;
     if(selected->directory){browseDirectory(selected->path);return;}
     const auto chosen=fs::u8path(selected->path);
@@ -461,6 +527,11 @@ void pick(const Board& b,bool append){
         }
         local(chain,original);
         if(!append)woplay_host::updateShaderSettings({{"shaderLocalOriginal",portable(chosen,root())}});
+        else{
+            auto selections=memory();
+            selections["overlaySource"]=portable(chosen,root());
+            woplay_host::updateShaderSettings({{"shaderSelections",selections}});
+        }
         openPage(Page::List);
     }
 }
@@ -554,17 +625,21 @@ bool parameters(const Board& b){
     ImGui::EndChild();return false;
 }
 void savePage(const Board& b){
-    bool preset=ownedPreset(ws.target);
-    section(b,0,preset?"保存预设":"保存本地组合",preset?stem(ws.target):readStack(ws.target).original.filename().u8string());
-    if(b.action("cancel",b.width-93,2,90,42,"返回")){back();return;}
-    if(b.action("overwrite",4,74,b.width-8,48,preset?"覆盖当前预设":ext(readStack(ws.target).original)==".slang"?"覆盖本地配置（同目录 .woplay.slangp）":"覆盖本地配置")){
-        save(false);return;
-    }
-    b.label(5,150,19,"另存为预设",layout::gold);
-    ImGui::SetCursorScreenPos(b.point(6,191));textField("##name","输入新预设名称",ws.name,sizeof(ws.name),(b.width-194)*b.scale);
-    ImGui::BeginDisabled(!ws.name[0]);bool add=b.action("save_as",b.width-175,184,168,49,"另存为预设",layout::primary);ImGui::EndDisabled();
-    if(add)save(true);
-    b.finish(250);
+    using namespace gbastation::menus;
+    const bool preset=ownedPreset(ws.target);
+    const auto original=preset?ws.target:readStack(ws.target).original;
+    const bool companion=!preset&&ext(original)==".slang";
+    const auto title=preset?"保存预设":"保存着色器";
+    const auto source=preset?stem(original):original.filename().u8string()+(companion?".woplay.slangp":"");
+    const auto action=presetSavePanel(woplay_menu::menuFonts(),b.scale,
+        {title,"取消","另存为预设","输入新预设名称","保存预设",
+         preset?"当前预设":"本地配置",source,preset?"覆盖当前预设":companion?"保存本地配置":"覆盖本地配置"},
+        ws.name,sizeof(ws.name),int(sizeof(ws.name)/2),ws.keyboard,ws.focus);
+    ws.focus=false;
+    if(action==PresetSaveAction::Cancel)back();
+    else if(action==PresetSaveAction::TooLong)woplay_menu::notify("输入内容过长");
+    else if(action==PresetSaveAction::Replace||action==PresetSaveAction::Create)
+        save(action==PresetSaveAction::Create);
 }
 void deletePage(const Board& b){
     section(b,0,"删除预设","删除后，同一渲染后端的其他核心也将无法读取此预设。");
@@ -595,7 +670,7 @@ bool draw(float scale){
     const Page page=ws.page;
     // Keep navigation scopes separate and balance ImGui state even when a file operation fails.
     ImGui::PushID(int(page));
-    if(ws.focus&&page!=Page::List){if(page!=Page::Parameters||ws.editor.preset.parameters.empty())ImGui::SetKeyboardFocusHere();ws.focus=false;}
+    if(ws.focus&&page!=Page::List&&page!=Page::Save){if(page!=Page::Parameters||ws.editor.preset.parameters.empty())ImGui::SetKeyboardFocusHere();ws.focus=false;}
     Board b{scale};
     try{
         catalog();
