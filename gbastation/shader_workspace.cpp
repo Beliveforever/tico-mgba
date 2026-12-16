@@ -28,7 +28,7 @@ using Json=em::Json;
 using Api=gbastation::rendering::GraphicsApi;
 using layout::Board;
 enum class Mode { Off, Builtin, Preset, Local };
-enum class Page { List, PickMain, PickOverlay, Parameters, Save, Delete };
+enum class Page { List, PickMain, PickOverlay, Parameters, Save, Overwrite, Delete };
 constexpr const char* titles[]={"关闭","内置","预设","本地"};
 constexpr const char* keys[]={"off","builtin","preset","local"};
 struct Asset {fs::path file;Mode mode;std::string detail;};
@@ -51,9 +51,8 @@ struct Workspace {
     std::future<std::vector<Asset>> scan;
     bool dirty=true,focus=false;
     res::FileBrowser browser{res::FileFilter::Shaders};
-    bool resetScroll=false,focusFile=false;
-    std::string focusPath,focusedFile;
-    ImGuiID focusedId=0;
+    bool resetScroll=false;
+    gbastation::menus::ShaderNavigation navigation;
     int format=0;
     int focusLayer=-1;
     char search[120]{},name[160]{};
@@ -201,13 +200,10 @@ void local(const std::vector<Layer>& list,const fs::path& original){
     writeStack(file,list,original);const auto ref=reference(file);
     woplay_host::clearShaderValues(ref);select(Mode::Local,ref);
 }
-void browseDirectory(const std::string& path){
+void browseDirectory(const std::string& path,bool parent=true){
     std::string error;
-    const auto previous=ws.browser.directory();
-    if(!(path.empty()?ws.browser.up(error):ws.browser.open(path,error)))throw std::runtime_error(error);
-    ws.focusPath=path.empty()?previous:std::string{};
-    ws.focusedId=0;
-    ws.resetScroll=true;ws.focusFile=true;ws.search[0]=0;
+    if(!ws.navigation.navigate(ws.browser,path,parent,error))throw std::runtime_error(error);
+    ws.resetScroll=true;ws.search[0]=0;
 }
 void openPage(Page p){
     if(p==Page::PickMain||p==Page::PickOverlay){
@@ -216,18 +212,11 @@ void openPage(Page p){
         const auto& values=woplay_host::displayPreferences().values;
         const auto original=values.value("shaderLocalOriginal",std::string{});
         const auto last=p==Page::PickOverlay?memory().value("overlaySource",original):original;
-        ws.focusPath.clear();ws.focusedId=0;
-        bool restored=false;
-        if(!last.empty()){
-            const auto source=(root()/fs::u8path(last)).lexically_normal();
-            if(supported(source)&&ws.browser.open(source.parent_path().u8string(),error)){
-                restored=true;
-                ws.focusPath=source.u8string();
-            }
-        }
-        if(!restored&&(ec||!ws.browser.open(shared().u8string(),error)))
-            throw std::runtime_error(ec?ec.message():error);
-        ws.resetScroll=ws.focusFile=true;ws.search[0]=0;ws.format=0;
+        const auto source=(root()/fs::u8path(last)).lexically_normal();
+        const auto previous=!last.empty()&&supported(source)?source.u8string():std::string{};
+        if(!ws.navigation.open(ws.browser,shared().u8string(),previous,error))
+            throw std::runtime_error(error);
+        ws.resetScroll=true;ws.search[0]=0;ws.format=0;
     }
     ws.page=p;ws.focus=true;ws.displayedStack.clear();
 }
@@ -467,46 +456,10 @@ void pick(const Board& b,bool append){
         const auto file=fs::u8path(e.path);const bool ok=supported(file);
         return gbastation::menus::FileStatus{ext(file)+" · "+(ok?backend()+" 兼容":"需要 OpenGL · 当前 "+backend()),ok};
     };
-    const auto& entries=ws.browser.entries();
-    if(ready&&ws.focusFile&&!ws.focusPath.empty()&&
-       std::none_of(entries.begin(),entries.end(),[&](const auto& e){
-           return e.path==ws.focusPath&&visible(e)&&(e.directory||supported(fs::u8path(e.path)));
-       }))ws.focusPath.clear();
-    if(ready&&!ws.focusFile&&ws.focusedId&&ImGui::GetCurrentContext()->NavId==ws.focusedId&&!ImGui::GetIO().WantTextInput){
-        const int delta=int(ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight)||ImGui::IsKeyPressed(ImGuiKey_RightArrow))
-                       -int(ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft)||ImGui::IsKeyPressed(ImGuiKey_LeftArrow));
-        if(delta){
-            std::vector<const res::FileEntry*> files;
-            int current=-1;
-            for(const auto& e:entries){
-                if(e.directory||!visible(e)||!supported(fs::u8path(e.path)))continue;
-                if(e.path==ws.focusedFile)current=int(files.size());
-                files.push_back(&e);
-            }
-            if(current>=0){
-                ws.focusPath=files[std::clamp(current+10*delta,0,int(files.size())-1)]->path;
-                ws.focusFile=true;
-            }
-        }
-    }
-    const auto focus=[&](const res::FileEntry& e){
-        if(ws.focusFile&&(ws.focusPath.empty()||ws.focusPath==e.path)){
-            auto* window=ImGui::GetCurrentWindow();
-            ImGui::FocusWindow(window);ImGui::SetFocusID(ImGui::GetItemID(),window);
-            ImGui::NavMoveRequestCancel();ImGui::SetNavCursorVisible(true);
-            ImGui::GetCurrentContext()->NavInitRequest=false;
-            ImGui::SetScrollHereY(.5f);
-            ws.focusFile=false;ws.focusPath.clear();
-        }
-        if(ImGui::IsItemFocused()){
-            ws.focusedId=e.directory?0:ImGui::GetItemID();
-            ws.focusedFile=e.path;
-        }
-    };
     auto selected=gbastation::menus::filePickerRows(ws.browser,ws.resetScroll,b.scale,woplay_menu::menuFonts(),ready,
-        append?"选择叠加着色器 · 左右跳 10 项":"选择主着色器 · 左右跳 10 项","上一级","此目录没有匹配的着色器文件",button,43,toolbar,visible,status,nullptr,focus);
+        append?"选择叠加着色器 · 左右跳 10 项":"选择主着色器 · 左右跳 10 项","上一级","此目录没有匹配的着色器文件",button,43,toolbar,visible,status,nullptr,&ws.navigation);
     if(!selected)return;
-    if(selected->directory){browseDirectory(selected->path);return;}
+    if(selected->directory){browseDirectory(selected->path,selected->parent);return;}
     const auto chosen=fs::u8path(selected->path);
     if(supported(chosen)){
         auto effective=chosen;
@@ -638,14 +591,22 @@ void savePage(const Board& b){
     ws.focus=false;
     if(action==PresetSaveAction::Cancel)back();
     else if(action==PresetSaveAction::TooLong)woplay_menu::notify("输入内容过长");
-    else if(action==PresetSaveAction::Replace||action==PresetSaveAction::Create)
-        save(action==PresetSaveAction::Create);
+    else if(action==PresetSaveAction::Create)save(true);
+    else if(action==PresetSaveAction::Replace)openPage(Page::Overwrite);
 }
-void deletePage(const Board& b){
-    section(b,0,"删除预设","删除后，同一渲染后端的其他核心也将无法读取此预设。");
-    b.label(5,86,22,stem(ws.target),layout::gold);
-    if(b.action("cancel",4,145,(b.width-18)/2,52,"取消")){back();return;}
-    if(b.action("delete",b.width/2+6,145,(b.width-18)/2,52,"确认删除",layout::danger)){
+void confirmPage(const Board& b){
+    using namespace gbastation::menus;
+    const bool removing=ws.page==Page::Delete;
+    const bool preset=ownedPreset(ws.target);
+    const auto decision=presetConfirmation(woplay_menu::menuFonts(),b.scale,ws.focus,
+        removing?"删除着色器预设？":preset?"覆盖着色器预设？":"保存本地配置？",
+        preset?stem(ws.target):readStack(ws.target).original.filename().u8string(),
+        removing?"删除后，使用同一渲染后端的其他核心也无法使用这条预设。":
+        preset?"原预设将替换为当前的着色器设置。":"保存当前着色器设置，已有的本地配置将被替换。",
+        "取消",removing?"确认删除":preset?"确认覆盖":"确认保存",removing);
+    if(decision==PresetDecision::Cancel){back();return;}
+    if(decision==PresetDecision::Confirm){
+        if(!removing){save(false);return;}
         if(!ownedPreset(ws.target)||!em::insideDirectory(ws.target,shared()/"presets"))throw std::runtime_error("预设路径无效");
         bool active=fs::u8path(woplay_host::configuredShaderPath())==ws.target;
         if(!fs::remove(ws.target))throw std::runtime_error("预设已不存在");
@@ -653,13 +614,13 @@ void deletePage(const Board& b){
         ws.assets.erase(std::remove_if(ws.assets.begin(),ws.assets.end(),[](auto& a){return a.file==ws.target;}),ws.assets.end());
         ws.dirty=true;openPage(Page::List);woplay_menu::notify("已删除预设");
     }
-    b.finish(210);
 }
 }
 void initialize(Api api,Keyboard keyboard){ws=Workspace{};ws.api=api;ws.keyboard=std::move(keyboard);}
 void close(){woplay_host::previewShader("",Json::object());ws.page=Page::List;ws.focusLayer=-1;ws.editor={};ws.displayedStack.clear();ws.dirty=true;}
 int listMode(){return ws.page==Page::List?int(mode()):ws.page==Page::Parameters?-3:(ws.page==Page::PickMain||ws.page==Page::PickOverlay)?-2:-1;}
 bool back(){
+    if(ws.page==Page::Overwrite){openPage(Page::Save);return true;}
     if(listMode()==-2&&!ImGui::IsKeyPressed(ImGuiKey_Escape,false)&&!ws.browser.atRoot()){
         try{browseDirectory({});}catch(const std::exception& e){woplay_menu::notify(e.what());}
         return true;
@@ -670,7 +631,7 @@ bool draw(float scale){
     const Page page=ws.page;
     // Keep navigation scopes separate and balance ImGui state even when a file operation fails.
     ImGui::PushID(int(page));
-    if(ws.focus&&page!=Page::List&&page!=Page::Save){if(page!=Page::Parameters||ws.editor.preset.parameters.empty())ImGui::SetKeyboardFocusHere();ws.focus=false;}
+    if(ws.focus&&page!=Page::List&&page!=Page::Save&&page!=Page::Delete&&page!=Page::Overwrite){if(page!=Page::Parameters||ws.editor.preset.parameters.empty())ImGui::SetKeyboardFocusHere();ws.focus=false;}
     Board b{scale};
     try{
         catalog();
@@ -683,7 +644,7 @@ bool draw(float scale){
             }else if(m==Mode::Local)localPage(b,current);else catalogList(b,m,current);
         }else if(page==Page::Parameters)preview=parameters(b);
         else if(page==Page::Save)savePage(b);
-        else if(page==Page::Delete)deletePage(b);
+        else if(page==Page::Delete||page==Page::Overwrite)confirmPage(b);
         else pick(b,page==Page::PickOverlay);
     }catch(const std::exception& e){woplay_menu::notify(e.what());}
     ImGui::PopID();

@@ -649,7 +649,7 @@ bool initialize(std::function<void()> settingsChanged) {
                 return true;
             }catch(const std::exception& error){notify(error.what());return false;}
         };
-#ifdef WOPLAY_SHADER_WORKSPACE
+#if defined(WOPLAY_SHADER_WORKSPACE) && !defined(WOPLAY_PSP)
         actions.cheatFormatHint=[]{
             if(!running)return std::string{};
             return translate("可导入 .cht 和 .cheats。代码按当前机种填写，例如")+" "+running->CheatFormatExamples();
