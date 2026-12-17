@@ -1412,10 +1412,21 @@ static ImVec4 ComputeGameRect(ImVec2 displaySize)
         };
         float x = 0, y = 0;
         if (geometry.mode == "integer") {
+#ifdef WOPLAY_PSP_MEMSTICK
+            // Use PSP pixels, even if libretro is rendering at a higher internal resolution.
+            // With the PSP 16:9 crop enabled the frame has 270 lines instead of 272.
+            const float lines = std::round(baseH * 480.F / baseW);
+            const float fitScale = std::min(displaySize.x/480.F,displaySize.y/lines);
+            const float limit = fitScale < 1.F ? fitScale : std::floor(fitScale);
+            const float ratio = geometry.integer ? std::min(float(geometry.integer),limit) : limit;
+            dstWidth = 480.F*ratio;
+            dstHeight = lines*ratio;
+#else
             const auto maxScale = std::min(displaySize.x/baseW,displaySize.y/baseH);
             const auto ratio = geometry.integer ? float(geometry.integer) : std::max(1.F,std::floor(maxScale));
             dstWidth = baseW*std::min(ratio,maxScale);
             dstHeight = baseH*std::min(ratio,maxScale);
+#endif
         } else if (geometry.mode == "original") {
             dstWidth = baseW;
             dstHeight = baseH;
