@@ -1359,6 +1359,15 @@ static void RunMenuAction()
 
 static void UpdateHud(float deltaTime, int emulatedFrames,bool backward)
 {
+#if defined(__SWITCH__) && defined(WOPLAY_GBA_LINK)
+    // ImGui uses a fixed 60 Hz step on Switch, even when one render pass
+    // catches up several emulated frames. Measure their actual elapsed time.
+    static FrameClock::time_point lastTick{};
+    const auto now = FrameClock::now();
+    if (lastTick != FrameClock::time_point{})
+        deltaTime = std::chrono::duration<float>(now - lastTick).count();
+    lastTick = now;
+#endif
     g_hudFrames+=woplay_host::active()?emulatedFrames:1;
     g_hudSeconds += deltaTime;
     if (g_hudSeconds >= 0.5f)

@@ -85,6 +85,10 @@ struct GBACartridgeHardware {
 	uint16_t tiltX;
 	uint16_t tiltY;
 	int tiltState;
+
+	// Per-cartridge diagnostics, independent of resets and save states.
+	uint8_t warnedMissingGpio;
+	uint32_t warnedRtcCommands[8];
 };
 
 void GBAHardwareInit(struct GBACartridgeHardware* gpio, uint16_t* gpioBase);

@@ -930,11 +930,16 @@ void GBAStore16(struct ARMCore* cpu, uint32_t address, int16_t value, int* cycle
 		break;
 	case GBA_REGION_ROM0:
 		if (IS_GPIO_REGISTER(address & 0xFFFFFE)) {
+			uint32_t reg = address & 0xFFFFFE;
 			if (!(memory->hw.devices & HW_GPIO)) {
-				mLOG(GBA_HW, WARN, "Write to GPIO address %08X on cartridge without GPIO", address);
+				// Probing an absent device can involve hundreds of writes per frame.
+				uint8_t mask = 1u << ((reg - GPIO_REG_DATA) / 2);
+				if (!(memory->hw.warnedMissingGpio & mask)) {
+					memory->hw.warnedMissingGpio |= mask;
+					mLOG(GBA_HW, WARN, "Write to GPIO address %08X on cartridge without GPIO (once per register)", address);
+				}
 				break;
 			}
-			uint32_t reg = address & 0xFFFFFE;
 			GBAHardwareGPIOWrite(&memory->hw, reg, value);
 			break;
 		}

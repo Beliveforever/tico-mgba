@@ -45,6 +45,8 @@ static const int RTC_BYTES[8] = {
 
 void GBAHardwareInit(struct GBACartridgeHardware* hw, uint16_t* base) {
 	hw->gpioBase = base;
+	hw->warnedMissingGpio = 0;
+	memset(hw->warnedRtcCommands, 0, sizeof(hw->warnedRtcCommands));
 	GBAHardwareClear(hw);
 }
 
@@ -247,7 +249,15 @@ void _rtcBeginCommand(struct GBACartridgeHardware* hw) {
 			break;
 		}
 	} else {
-		mLOG(GBA_HW, WARN, "Invalid RTC command byte: %02X", hw->rtc.bits);
+		// Some games probe the RTC every frame. A warning can synchronously
+		// flush the host's log to SD, so report each invalid byte only once.
+		uint8_t byte = command;
+		uint32_t* seen = &hw->warnedRtcCommands[byte / 32];
+		uint32_t mask = 1u << (byte % 32);
+		if (!(*seen & mask)) {
+			*seen |= mask;
+			mLOG(GBA_HW, WARN, "Invalid RTC command byte: %02X (once per byte)", byte);
+		}
 	}
 
 	hw->rtc.bits = 0;
