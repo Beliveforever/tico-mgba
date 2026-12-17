@@ -1,7 +1,6 @@
 /// @file TicoCore.h
 /// @brief Simplified libretro frontend for mgba with tico overlay
 #pragma once
-#include "TicoMusicEvent.h"
 #ifdef WOPLAY_PSP
 #include <future>
 #endif
@@ -94,10 +93,7 @@ public:
 
     /// @brief Run a single frame
     void RunFrame();
-    TicoMusicEvent::Result MusicEvent(bool enabled){
-        if(!enabled){m_musicEvent={};return {};}
-        return m_musicEvent.poll(m_memoryMaps);
-    }
+    const std::vector<TicoMemoryMap>& memoryMaps() const { return m_memoryMaps; }
     std::vector<uint8_t> CaptureNetplayState() const;
     bool RestoreNetplayState(const std::vector<uint8_t>& state);
     bool CanStartNetplay() const;
@@ -404,7 +400,6 @@ public:
     void StopRAWorker();
     static void RAWorkerEntry(void* arg);
 
-    TicoMusicEvent m_musicEvent;
     std::vector<TicoMemoryMap> m_memoryMaps;
     uint32_t m_consoleId = 5; // RetroAchievements console of the loaded game
 };

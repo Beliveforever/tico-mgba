@@ -43,6 +43,7 @@ target_include_directories(rcheevos PUBLIC ${ROOT}/rcheevos/include PRIVATE ${RO
 target_compile_definitions(rcheevos PUBLIC RC_CLIENT_SUPPORTS_HASH)
 
 add_executable(tico-mgba
+    ../gbastation/mp2k_audio.cpp
     TicoMain.cpp TicoCore.cpp TicoVulkan.cpp TicoShaderChain.cpp TicoSlang.cpp
     overlay/imgui_overlay.cpp overlay/overlay_ui.cpp overlay/ra_alerts.cpp
     overlay/tico_config.cpp overlay/translation_manager.cpp

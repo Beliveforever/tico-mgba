@@ -2733,14 +2733,19 @@ void Render()
         const bool audible=g_audio.IsFastForwarding()&&speed!="unlimited"&&
             OverlayConfig::GetConfigValue("fast_forward_audio","enabled")=="enabled";
 #endif
-        const bool sync=audible&&
+#ifdef WOPLAY_GBA_LINK
+        const bool preserve=audible&&
             OverlayConfig::GetConfigValue("fast_forward_music","disabled")=="enabled";
+#endif
         for(int frames=emulatedFrames;frames>0;--frames)
         {
-            const auto event=g_core->MusicEvent(sync);
             if(g_audio.IsFastForwarding()){
                 const double rate=audible?(speed=="unlimited"?4.0:std::clamp(std::atoi(speed.c_str()),100,400)/100.0):1.0;
-                g_audio.SetFastAudio(audible,sync&&event.changed,g_core->GetSampleRate()*rate);
+#ifdef WOPLAY_GBA_LINK
+                g_audio.PrepareFastAudio(audible,preserve,rate,g_core->GetSampleRate(),g_core->memoryMaps());
+#else
+                g_audio.SetFastAudio(audible,g_core->GetSampleRate()*rate);
+#endif
             }
 #ifdef WOPLAY_HOST
             if(woplay_host::active())ApplyRapidFire();

@@ -106,6 +106,7 @@ CXXFLAGS="$COMMON_FLAGS -std=gnu++17 -fvisibility-inlines-hidden -fno-rtti -fno-
 
 # Tico C++ sources
 TICO_SOURCES=(
+    "$ROOT_DIR/gbastation/mp2k_audio.cpp"
     "$TICO_DIR/TicoMain.cpp"
     "$TICO_DIR/TicoCore.cpp"
     "$TICO_DIR/UsbStorage.cpp"

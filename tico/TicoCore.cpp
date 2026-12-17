@@ -1243,6 +1243,7 @@ void TicoCore::UnloadGame()
     tico_debug_log("Calling retro_unload_game...");
     if (!woplay_host::active()) tico::PlaytimeFlush(); // the game's last seconds
     retro_unload_game();
+    m_memoryMaps.clear();
     tico_debug_log("retro_unload_game done");
 
     m_gameLoaded = false;
@@ -1373,6 +1374,9 @@ void TicoCore::Reset()
     if (m_gameLoaded)
     {
         retro_reset();
+#ifdef WOPLAY_GBA_LINK
+        if (m_audioFlushCallback) m_audioFlushCallback();
+#endif
         m_memoryGame = ++memoryGameSequence;
         // achievement progress restarts with the game
         if (m_rcClient)

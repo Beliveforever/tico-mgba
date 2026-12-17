@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "../gbastation/core_identity.hpp"
 #include <SDL.h>
 #include <SDL_mixer.h>
 #include <algorithm>
@@ -21,6 +22,10 @@ extern "C" {
 }
 #endif
 #include "TicoLogger.h"
+#ifdef WOPLAY_GBA_LINK
+#include "../gbastation/mp2k_audio.hpp"
+#include "../gbastation/fast_audio_stretch.hpp"
+#endif
 
 /// @brief Thread-safe lock-free SPSC ring buffer for audio samples
 template <typename T>
@@ -184,6 +189,9 @@ public:
 
         m_coreSampleRate = SAMPLE_RATE;
         m_fastAudio=false;
+#ifdef WOPLAY_GBA_LINK
+        ResetMusic();
+#endif
         m_priming = true;
         m_buffer.Clear();
         m_initialized = false;
@@ -242,9 +250,12 @@ public:
     {
         if (!m_initialized || !data || !frames) return 0;
         if (m_fastForward && !m_fastAudio) return frames;
+#ifdef WOPLAY_GBA_LINK
+        if (m_independent) return frames;
+#endif
 
         if (m_coreSampleRate == SAMPLE_RATE) {
-            WriteOutput(data, frames);
+            WriteCoreOutput(data, frames);
             return frames;
         }
         // The producer owns the converter. Both SDL playback paths buffer
@@ -267,6 +278,9 @@ public:
     /// Flush/clear the audio buffer
     void Flush()
     {
+#ifdef WOPLAY_GBA_LINK
+        ResetMusic();
+#endif
         m_pendingFrames = 0;
         if (!m_initialized) return;
         if (m_resampler) SDL_AudioStreamClear(m_resampler);
@@ -291,33 +305,101 @@ public:
         if(!ff&&m_fastAudio){m_fastAudio=false;Flush();}
         m_fastForward=ff;
     }
-    void SetFastAudio(bool audible,bool changed,double sampleRate){
-        if(m_fastAudio!=audible||changed)Flush();
+    void SetFastAudio(bool audible,double sampleRate){
+        if(m_fastAudio!=audible)Flush();
         m_fastAudio=audible;
         SetCoreSampleRate(sampleRate);
     }
+#ifdef WOPLAY_GBA_LINK
+    template<class Maps>
+    void PrepareFastAudio(bool audible, bool preserve, double speed, double sampleRate, const Maps& maps) {
+        SetFastAudio(audible, sampleRate*(preserve ? 1.0 : speed));
+        if (!preserve || !m_initialized) {
+            if (m_stretchSpeed) ResetMusic();
+            return;
+        }
+        if (m_stretchSpeed!=speed) m_stretch.reset();
+        m_stretchSpeed=speed;
+        mp2k::Memory memory;
+        for (const auto& map : maps) {
+            if (map.start==0x02000000 && map.length==0x40000) memory.ewram=map.ptr;
+            if (map.start==0x03000000 && map.length==0x8000) memory.iwram=map.ptr;
+            if (map.start==0x08000000 && map.length<=0x2000000) {
+                memory.rom=map.ptr;
+                memory.romSize=map.length;
+            }
+        }
+        // Only the producer touches guest memory. Device reads provide the
+        // playback clock, independent of the number of retro_run calls.
+        bool useMusic=m_music.observe(memory);
+        if (useMusic) {
+            constexpr size_t target=2400; // 50 ms, including SDL_mixer priming
+            const auto buffered=BufferedFrames();
+            if (buffered<target) {
+                const size_t frames=target-buffered;
+                useMusic=m_music.render(m_musicOutput.data(),frames);
+                if (useMusic) WriteOutput(m_musicOutput.data(),frames);
+            }
+        }
+        if (m_independent!=useMusic) {
+            m_pendingFrames=0;
+            if (m_resampler) SDL_AudioStreamClear(m_resampler);
+            m_stretch.reset();
+            m_independent=useMusic;
+            LOG_AUDIO("Fast-forward audio: %s", useMusic ? "MP2K" : "time stretch");
+        }
+    }
+#endif
     bool IsFastForwarding() const { return m_fastForward; }
 #ifdef WOPLAY_PSP
     void SetFastVolume(int percent) { m_fastVolume=std::clamp(percent,0,100); }
 #endif
 
 private:
+#ifdef WOPLAY_GBA_LINK
+    mp2k::Audio m_music;
+    std::array<int16_t,MAX_BUFFERED_SAMPLES> m_musicOutput{};
+    bool m_independent=false;
+    FastAudioStretch m_stretch;
+    double m_stretchSpeed=0;
+    void ResetMusic() {
+        m_music.reset();
+        m_independent=false;
+        m_stretch.reset();
+        m_stretchSpeed=0;
+    }
+#endif
+    void WriteCoreOutput(const int16_t* data, size_t frames) {
+#ifdef WOPLAY_GBA_LINK
+        if (m_stretchSpeed>1) {
+            m_stretch.push(data,frames,m_stretchSpeed,
+                [this](const int16_t* output,size_t count){ WriteOutput(output,count); });
+            return;
+        }
+#endif
+        WriteOutput(data,frames);
+    }
+
     bool ConvertBlock()
     {
         if (SDL_AudioStreamPut(m_resampler, m_inputBlock.data(), m_inputBlock.size() * sizeof(int16_t)) < 0) return false;
         int16_t output[1024 * CHANNELS];
         int bytes;
         while ((bytes = SDL_AudioStreamGet(m_resampler, output, sizeof(output))) > 0)
-            WriteOutput(output, bytes / (CHANNELS * sizeof(int16_t)));
+            WriteCoreOutput(output, bytes / (CHANNELS * sizeof(int16_t)));
         return bytes == 0;
+    }
+
+    size_t BufferedFrames() const {
+        return TicoConfig::USE_SDLQUEUEAUDIO
+            ? SDL_GetQueuedAudioSize(m_deviceId) / (CHANNELS * sizeof(int16_t)) : m_buffer.Available() / CHANNELS;
     }
 
     void WriteOutput(const int16_t* data, size_t frames)
     {
         constexpr size_t frameBytes = CHANNELS * sizeof(int16_t);
         constexpr size_t maxFrames = MAX_BUFFERED_SAMPLES / CHANNELS;
-        const size_t buffered = TicoConfig::USE_SDLQUEUEAUDIO
-            ? SDL_GetQueuedAudioSize(m_deviceId) / frameBytes : m_buffer.Available() / CHANNELS;
+        const size_t buffered = BufferedFrames();
         if (buffered >= maxFrames) return;
         const size_t count = std::min(frames, maxFrames - buffered);
 #ifdef WOPLAY_PSP
