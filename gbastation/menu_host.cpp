@@ -1,4 +1,7 @@
 #include "core_identity.hpp"
+#if defined(WOPLAY_PSP_MEMSTICK) && defined(_WIN32)
+#include "psp_cheat_bridge.h"
+#endif
 #include "woplay/common/log.hpp"
 #include <SDL.h>
 #include "menu_host.hpp"
@@ -627,14 +630,35 @@ bool initialize(std::function<void()> settingsChanged) {
                     for(const auto& line:entry.codes){if(!codes.empty())codes+='\n';codes+=line;}
                     entries.push_back({entry.name,entry.enabled,std::move(codes),entry.pinned});
                 }
+#if defined(WOPLAY_PSP_MEMSTICK) && defined(_WIN32)
+            if (running && !running->IsHardcoreActive()) {
+                const int count=wo_psp_code_count();
+                for(int i=0;i<count;++i){
+                    int enabled=0;
+                    const char* name=wo_psp_code_at(i,&enabled);
+                    if(name)entries.push_back({name,enabled!=0,{}});
+                }
+            }
+#endif
             return entries;
         };
         actions.toggleCheat = [](int index) {
+#if defined(WOPLAY_PSP_MEMSTICK) && defined(_WIN32)
+            if(!running || running->IsHardcoreActive())return;
+            const int first=int(running->GetCheats().size());
+            if(index>=first){
+                if(!wo_psp_toggle_code(index-first))notify("无法保存金手指开关");
+                return;
+            }
+#endif
             try { if (running) running->ToggleCheat(index); }
             catch (const std::exception& error) { notify(error.what()); }
         };
         actions.cheatFile=[]{
             if(!running||running->IsHardcoreActive())return std::string{};
+#if defined(WOPLAY_PSP_MEMSTICK) && defined(_WIN32)
+            if(wo_psp_code_count()>0)return std::string("cheat.db");
+#endif
             const auto file=woplay_host::cheatsFile(".cheats");
             return fs::is_regular_file(fs::symlink_status(file))?file:std::string{};
         };

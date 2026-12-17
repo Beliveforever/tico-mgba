@@ -5,6 +5,9 @@
 /// <game>.srm (an older tico's <game>.sav is renamed to it)
 
 #include "TicoCore.h"
+#if defined(WOPLAY_PSP_MEMSTICK) && defined(_WIN32)
+#include "psp_cheat_bridge.h"
+#endif
 #ifdef WOPLAY_PSP
 #include <zstd.h>
 #endif
@@ -1259,6 +1262,9 @@ void TicoCore::RunFrame()
     if (!m_gameLoaded || m_paused)
         return;
 
+#if defined(WOPLAY_PSP_MEMSTICK) && defined(_WIN32)
+    wo_psp_allow_cheats(!IsHardcoreActive());
+#endif
     ApplySearchFreezes();
     retro_run();
     ApplySearchFreezes();
@@ -1608,6 +1614,21 @@ std::vector<TicoCore::Cheat> TicoCore::ReadCheats(const std::string& path)
     return entries;
 }
 
+#if defined(WOPLAY_PSP_MEMSTICK) && defined(_WIN32)
+static void UpdatePspLocalCodes(const std::vector<TicoCore::Cheat>& entries)
+{
+    std::string text;
+    for (const auto& entry : entries) {
+        text += "_C0 local\n";
+        for (const auto& code : entry.codes) {
+            if (code.rfind("_L ", 0) != 0) text += "_L ";
+            text += code + "\n";
+        }
+    }
+    wo_psp_local_codes(text.c_str());
+}
+#endif
+
 void TicoCore::LoadCheats()
 {
     m_cheats.clear();
@@ -1616,6 +1637,9 @@ void TicoCore::LoadCheats()
 #endif
     try {m_cheats=ReadCheats(CheatFilePath(".cheats"));}
     catch(const std::exception& error){tico_debug_log("CHEATS: %s",error.what());}
+#if defined(WOPLAY_PSP_MEMSTICK) && defined(_WIN32)
+    UpdatePspLocalCodes(m_cheats);
+#endif
 }
 
 void TicoCore::RestoreCheatSwitches()
@@ -1882,6 +1906,9 @@ void TicoCore::ApplyCheats()
     if (!m_gameLoaded)
         return;
 #if defined(WOPLAY_PSP)
+#if defined(WOPLAY_PSP_MEMSTICK) && defined(_WIN32)
+    UpdatePspLocalCodes(m_cheats);
+#endif
     m_pspWrites.clear();
 #elif !defined(WOPLAY_GBA_LINK)
     retro_cheat_reset();
